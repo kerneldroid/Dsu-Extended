@@ -30,6 +30,11 @@ fun compatibilityText(code: CompatibilityCode): CompatibilityText {
             R.string.compat_issue_device_treble_unknown_detail,
         )
 
+        CompatibilityCode.DEVICE_DYNAMIC_PARTITIONS_UNKNOWN -> CompatibilityText(
+            R.string.compat_issue_dynamic_unknown_title,
+            R.string.compat_issue_dynamic_unknown_detail,
+        )
+
         CompatibilityCode.DEVICE_NO_DYNAMIC_PARTITIONS -> CompatibilityText(
             R.string.compat_issue_device_no_dynamic_partitions_title,
             R.string.compat_issue_device_no_dynamic_partitions_detail,
@@ -73,6 +78,11 @@ fun compatibilityText(code: CompatibilityCode): CompatibilityText {
         CompatibilityCode.ABI_MISMATCH -> CompatibilityText(
             R.string.compat_issue_abi_mismatch_title,
             R.string.compat_issue_abi_mismatch_detail,
+        )
+
+        CompatibilityCode.DEVICE_ABI_UNKNOWN -> CompatibilityText(
+            R.string.compat_issue_device_abi_unknown_title,
+            R.string.compat_issue_device_abi_unknown_detail,
         )
 
         CompatibilityCode.ABI_UNKNOWN -> CompatibilityText(
@@ -193,6 +203,11 @@ fun compatibilityText(code: CompatibilityCode): CompatibilityText {
         CompatibilityCode.IMAGE_PROPS_UNAVAILABLE -> CompatibilityText(
             R.string.compat_issue_props_unavailable_title,
             R.string.compat_issue_props_unavailable_detail,
+        )
+
+        CompatibilityCode.IMAGE_SCAN_INCOMPLETE -> CompatibilityText(
+            R.string.compat_issue_scan_incomplete_title,
+            R.string.compat_issue_scan_incomplete_detail,
         )
 
         CompatibilityCode.IMAGE_READ_ERROR -> CompatibilityText(

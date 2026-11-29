@@ -1,5 +1,8 @@
 package com.dsu.extended.compat
 
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -129,5 +132,64 @@ class GsiCompatibilityEvaluatorTest {
         assertTrue(report.blockers.isEmpty())
         assertTrue(report.warnings.any { it.code == CompatibilityCode.IMAGE_PROPS_UNAVAILABLE })
         assertTrue(report.warnings.any { it.code == CompatibilityCode.ABI_UNKNOWN })
+    }
+
+    @Test
+    fun missingDeviceAbiIsUnverified() {
+        val report = GsiCompatibilityEvaluator().evaluate(facts(), device.copy(supportedAbis = emptyList()), 0)
+        assertTrue(report.blockers.isEmpty())
+        assertTrue(report.warnings.any { it.code == CompatibilityCode.DEVICE_ABI_UNKNOWN })
+    }
+
+    @Test
+    fun unavailableDevicePropertiesAreUnverified() {
+        val report = GsiCompatibilityEvaluator().evaluate(
+            facts(),
+            device.copy(dynamicPartitions = null, freeDataBytes = -1L),
+            0,
+        )
+        assertTrue(report.blockers.isEmpty())
+        assertTrue(report.warnings.any { it.code == CompatibilityCode.DEVICE_DYNAMIC_PARTITIONS_UNKNOWN })
+        assertEquals(DataSafety.UNKNOWN, report.dataSafety)
+    }
+
+    @Test
+    fun zipWithOnlyVendorImageIsIncompatible() {
+        val image = zipFacts("vendor.img")
+        val report = GsiCompatibilityEvaluator().evaluate(image, device, 0)
+        assertTrue(report.blockers.any { it.code == CompatibilityCode.ZIP_NO_SYSTEM_IMAGE })
+    }
+
+    @Test
+    fun zipWithSystemImageUsesItsFilesystem() {
+        val image = zipFacts("nested/system.img")
+        val report = GsiCompatibilityEvaluator().evaluate(image, device, 0)
+        assertEquals(ImageFileSystem.EXT4, image.fileSystem)
+        assertTrue(report.blockers.isEmpty())
+    }
+
+    @Test
+    fun incompleteZipScanDoesNotClaimSystemImageIsMissing() {
+        val image = facts().copy(container = ImageContainer.ZIP, scanComplete = false)
+        val report = GsiCompatibilityEvaluator().evaluate(image, device, 0)
+        assertTrue(report.blockers.isEmpty())
+        assertTrue(report.warnings.any { it.code == CompatibilityCode.IMAGE_SCAN_INCOMPLETE })
+    }
+
+    private fun zipFacts(entryName: String): GsiFacts {
+        val system = ByteArray(4096).apply {
+            this[1080] = 0x53
+            this[1081] = 0xEF.toByte()
+        }
+        val archive = ByteArrayOutputStream()
+        ZipOutputStream(archive).use {
+            it.putNextEntry(ZipEntry(entryName))
+            it.write(system)
+            it.closeEntry()
+        }
+        val bytes = archive.toByteArray()
+        return GsiImageAnalyzer().analyze(
+            GsiImageInput("package.zip", bytes.size.toLong(), -1L, null) { bytes.inputStream() },
+        )
     }
 }

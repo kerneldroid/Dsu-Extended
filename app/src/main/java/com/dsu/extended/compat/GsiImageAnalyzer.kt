@@ -27,9 +27,10 @@ class GsiImageAnalyzer {
         budget: ScanBudget = ScanBudget(),
         onProgress: (Float) -> Unit = {},
     ): GsiFacts {
-        val header = runCatching { input.readHeader() }.getOrDefault(ByteArray(0))
+        var header = ByteArray(0)
         return try {
             checkCancelled(isCancelled)
+            header = input.readHeader()
             when (detectContainer(header)) {
                 ImageContainer.GZIP -> analyzeCompressed(
                     input = input,
@@ -119,7 +120,10 @@ class GsiImageAnalyzer {
         val detected = baseFacts(factsHeader, ImageContainer.RAW, input)
         val base = detected.copy(
             sparse = sparseContainer,
-            rawSizeBytes = sparseView?.size ?: detected.rawSizeBytes,
+            rawSizeBytes = sparseView?.size
+                ?: detected.rawSizeBytes.takeIf { it > 0L }
+                ?: input.storedSize.takeIf { !sparseContainer && it > 0L }
+                ?: 0L,
         )
         if (base.hasGpt || base.hasSuper || base.hasBootMagic) return base
 
@@ -206,7 +210,11 @@ class GsiImageAnalyzer {
             while (true) {
                 checkCancelled(isCancelled)
                 if (budget.isExpired) break
-                val read = logical.read(buffer, 0, buffer.size)
+                val read = try {
+                    logical.read(buffer, 0, buffer.size)
+                } catch (_: ScanBudget.ExpiredException) {
+                    break
+                }
                 if (read < 0) {
                     reachedEof = true
                     break
@@ -234,7 +242,7 @@ class GsiImageAnalyzer {
             val knownSize = logical.unsparseSize.takeIf { it > 0L }
             val rawSize = knownSize
                 ?: expectedRawSize.takeIf { it > 0L }
-                ?: totalRead.takeIf { it > 0L }
+                ?: totalRead.takeIf { reachedEof }
                 ?: 0L
             val mismatch = reachedEof &&
                 knownSize == null &&
@@ -264,10 +272,10 @@ class GsiImageAnalyzer {
                 checkCancelled(isCancelled)
                 budget.check()
                 val entry = zip.nextEntry ?: break
-                if (!entry.isDirectory && entry.name.endsWith(".img", ignoreCase = true)) {
+                if (!entry.isDirectory && entry.name.endsWith(".img")) {
                     images += entry.name
                     val partition = entry.name.substringAfterLast('/').dropLast(IMAGE_SUFFIX_LENGTH)
-                    if (partition.equals("system", ignoreCase = true)) {
+                    if (partition == "system") {
                         val facts = analyzeLogicalStream(
                             stream = zip,
                             container = ImageContainer.ZIP,
@@ -279,36 +287,6 @@ class GsiImageAnalyzer {
                         )
                         return facts.copy(zipImages = images)
                     }
-                }
-                zip.closeEntry()
-            }
-        }
-
-        val selected = images.firstOrNull()
-            ?: return GsiFacts(
-                container = ImageContainer.ZIP,
-                storedSizeBytes = input.storedSize,
-                declaredRawSizeBytes = input.declaredRawSize,
-                zipImages = images,
-                propsSource = null,
-            )
-
-        ZipInputStream(BufferedInputStream(input.openStream(), BUFFER_BYTES)).use { zip ->
-            while (true) {
-                checkCancelled(isCancelled)
-                budget.check()
-                val entry = zip.nextEntry ?: break
-                if (entry.name == selected) {
-                    val facts = analyzeLogicalStream(
-                        stream = zip,
-                        container = ImageContainer.ZIP,
-                        input = input,
-                        expectedRawSize = entry.size.takeIf { it > 0L } ?: input.declaredRawSize,
-                        isCancelled = isCancelled,
-                        budget = budget,
-                        onProgress = onProgress,
-                    )
-                    return facts.copy(zipImages = images)
                 }
                 zip.closeEntry()
             }

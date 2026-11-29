@@ -346,7 +346,6 @@
     <string name="partitions_cancelled">传输已取消。</string>
 
     <string name="inspector_title">GSI 检查器</string>
-    <string name="inspector_description">已安装 DSU 镜像的元数据与文件</string>
     <string name="inspector_pick_image">选择镜像</string>
     <string name="inspector_metadata_title">镜像元数据</string>
     <string name="inspector_meta_android_version">Android 版本</string>
@@ -474,7 +473,6 @@
     <string name="compat_issue_read_error_title">无法读取镜像</string>
     <string name="compat_issue_read_error_detail">兼容性检查失败：%1$s</string>
     <string name="compat_issue_zip_no_system_title">安装包中没有系统镜像</string>
-    <string name="compat_issue_zip_no_system_detail">该 ZIP 不包含 .img 条目。DSU 安装包必须包含系统镜像。</string>
     <string name="compat_issue_zip_multiple_title">安装包中包含多个镜像</string>
     <string name="compat_issue_zip_multiple_detail">该安装包包含：%1$s。DSU 将安装其中受支持的镜像条目。</string>
     <string name="compat_issue_storage_low_title">可用存储空间不足</string>

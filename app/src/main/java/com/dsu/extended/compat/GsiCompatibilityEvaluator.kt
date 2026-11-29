@@ -21,7 +21,7 @@ class GsiCompatibilityEvaluator {
     ): GsiCompatibilityReport {
         val findings = mutableListOf<CompatibilityFinding>()
         val rawSize = facts.effectiveRawSize
-        val requiredStorage = requiredStorage(rawSize, userdataBytes)
+        val requiredStorage = if (rawSize > 0L) requiredStorage(rawSize, userdataBytes) else 0L
 
         evaluateDevice(device, findings)
         evaluateStructure(facts, rawSize, findings)
@@ -31,13 +31,18 @@ class GsiCompatibilityEvaluator {
         evaluateStorage(device, requiredStorage, rawSize, findings)
         evaluateExtras(facts, device, findings)
 
-        val storageLimited = findings.any {
-            it.code == CompatibilityCode.STORAGE_LOW || it.code == CompatibilityCode.STORAGE_GSID_THRESHOLD
+        val storageStatus = when {
+            requiredStorage <= 0L || device.freeDataBytes < 0L -> DataSafety.UNKNOWN
+            findings.any {
+                it.code == CompatibilityCode.STORAGE_LOW || it.code == CompatibilityCode.STORAGE_GSID_THRESHOLD
+            } -> DataSafety.LIMITED
+            else -> DataSafety.SAFE
         }
-        findings += CompatibilityFinding(
-            severity = FindingSeverity.INFO,
-            code = if (storageLimited) CompatibilityCode.DATA_LIMITED else CompatibilityCode.DATA_SAFE,
-        )
+        when (storageStatus) {
+            DataSafety.UNKNOWN -> Unit
+            DataSafety.LIMITED -> findings += info(CompatibilityCode.DATA_LIMITED)
+            DataSafety.SAFE -> findings += info(CompatibilityCode.DATA_SAFE)
+        }
 
         val blockerCount = findings.count { it.severity == FindingSeverity.BLOCKER }
         val warningCount = findings.count { it.severity == FindingSeverity.WARNING }
@@ -66,7 +71,7 @@ class GsiCompatibilityEvaluator {
             device = device,
             requiredStorageBytes = requiredStorage,
             freeStorageBytes = device.freeDataBytes,
-            dataSafety = if (storageLimited) DataSafety.LIMITED else DataSafety.SAFE,
+            dataSafety = storageStatus,
             imageLabel = imageLabel,
         )
     }
@@ -86,8 +91,10 @@ class GsiCompatibilityEvaluator {
             null -> findings += info(CompatibilityCode.DEVICE_TREBLE_UNKNOWN)
             true -> Unit
         }
-        if (!device.dynamicPartitions) {
-            findings += blocker(CompatibilityCode.DEVICE_NO_DYNAMIC_PARTITIONS)
+        when (device.dynamicPartitions) {
+            false -> findings += blocker(CompatibilityCode.DEVICE_NO_DYNAMIC_PARTITIONS)
+            null -> findings += warning(CompatibilityCode.DEVICE_DYNAMIC_PARTITIONS_UNKNOWN)
+            true -> Unit
         }
         if (device.dsuRunning) {
             findings += blocker(CompatibilityCode.DEVICE_DSU_RUNNING)
@@ -120,9 +127,20 @@ class GsiCompatibilityEvaluator {
             findings += blocker(CompatibilityCode.IMAGE_BOOT)
             return
         }
-        if (rawSize <= 0L) {
-            findings += blocker(CompatibilityCode.IMAGE_EMPTY)
+        if (facts.container == ImageContainer.ZIP && facts.zipImages.none { it.substringAfterLast('/') == "system.img" }) {
+            findings += if (facts.scanComplete) {
+                blocker(CompatibilityCode.ZIP_NO_SYSTEM_IMAGE)
+            } else {
+                warning(CompatibilityCode.IMAGE_SCAN_INCOMPLETE)
+            }
             return
+        }
+        if (rawSize <= 0L) {
+            if (facts.scanComplete) {
+                findings += blocker(CompatibilityCode.IMAGE_EMPTY)
+                return
+            }
+            findings += warning(CompatibilityCode.IMAGE_SCAN_INCOMPLETE)
         }
         when (facts.fileSystem) {
             ImageFileSystem.EXT4 -> findings += pass(CompatibilityCode.IMAGE_FORMAT_EXT4)
@@ -131,8 +149,8 @@ class GsiCompatibilityEvaluator {
                 CompatibilityCode.IMAGE_FORMAT_F2FS,
             )
             ImageFileSystem.UNKNOWN -> {
-                if (facts.container == ImageContainer.ZIP && facts.zipImages.isEmpty()) {
-                    findings += blocker(CompatibilityCode.ZIP_NO_SYSTEM_IMAGE)
+                if (!facts.scanComplete) {
+                    if (rawSize > 0L) findings += warning(CompatibilityCode.IMAGE_SCAN_INCOMPLETE)
                 } else {
                     findings += blocker(CompatibilityCode.IMAGE_FORMAT_UNKNOWN)
                 }
@@ -270,13 +288,17 @@ class GsiCompatibilityEvaluator {
             findings += warning(CompatibilityCode.ABI_UNKNOWN)
             return
         }
+        if (device.supportedAbis.isEmpty()) {
+            findings += warning(CompatibilityCode.DEVICE_ABI_UNKNOWN)
+            return
+        }
         if (device.supportedAbis.any { it.equals(abi, ignoreCase = true) }) {
             findings += pass(CompatibilityCode.ABI_SUPPORTED, abi)
         } else {
             findings += blocker(
                 CompatibilityCode.ABI_MISMATCH,
                 abi,
-                device.supportedAbis.joinToString(", ").ifBlank { "未知" },
+                device.supportedAbis.joinToString(", "),
             )
         }
     }
@@ -307,7 +329,7 @@ class GsiCompatibilityEvaluator {
         rawSize: Long,
         findings: MutableList<CompatibilityFinding>,
     ) {
-        if (rawSize <= 0L) return
+        if (rawSize <= 0L || device.freeDataBytes < 0L) return
         if (device.freeDataBytes < requiredStorage) {
             findings += blocker(
                 CompatibilityCode.STORAGE_LOW,

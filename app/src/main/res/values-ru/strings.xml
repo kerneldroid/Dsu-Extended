@@ -142,7 +142,6 @@
     <string name="partitions_cancelled">Передача прервана.</string>
 
     <string name="inspector_title">Инспектор GSI</string>
-    <string name="inspector_description">Метаданные и файлы установленных DSU-образов</string>
     <string name="inspector_pick_image">Выбрать образ</string>
     <string name="inspector_metadata_title">Метаданные образа</string>
     <string name="inspector_meta_android_version">Версия Android</string>

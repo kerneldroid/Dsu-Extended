@@ -9,7 +9,9 @@ import java.util.concurrent.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
+import com.dsu.extended.R
 import com.dsu.extended.core.StorageManager
+import com.dsu.extended.model.DSUConstants
 import com.dsu.extended.model.DSUInstallationSource
 import com.dsu.extended.model.Session
 
@@ -22,11 +24,26 @@ class GsiCompatibilityChecker(
     suspend fun check(
         source: DSUInstallationSource,
         onProgress: (Float) -> Unit = {},
+    ): GsiCompatibilityReport = check(
+        source,
+        session.userSelection.userSelectedUserdata,
+        session.userSelection.selectedFileName.trim(),
+        onProgress,
+    )
+
+    suspend fun inspect(source: DSUInstallationSource): GsiCompatibilityReport =
+        check(source, DSUConstants.DEFAULT_USERDATA, "", {})
+
+    private suspend fun check(
+        source: DSUInstallationSource,
+        userdataBytes: Long,
+        selectedName: String,
+        onProgress: (Float) -> Unit,
     ): GsiCompatibilityReport =
         withContext(Dispatchers.IO) {
             val uri = source.uri
             val storedSize = runCatching { storageManager.getFilesizeFromUri(uri) }.getOrDefault(-1L)
-            val displayName = resolvedName(uri)
+            val displayName = selectedName.ifBlank { resolvedName(uri) }
             val budget = ScanBudget()
 
             var seekable: SeekableSource? = null
@@ -54,7 +71,7 @@ class GsiCompatibilityChecker(
                 GsiCompatibilityEvaluator().evaluate(
                     facts = facts,
                     device = device,
-                    userdataBytes = session.userSelection.userSelectedUserdata,
+                    userdataBytes = userdataBytes,
                     imageLabel = displayName,
                 )
             } catch (t: Throwable) {
@@ -67,7 +84,7 @@ class GsiCompatibilityChecker(
                 GsiCompatibilityEvaluator().evaluate(
                     facts = facts,
                     device = DeviceProfileReader().read(),
-                    userdataBytes = session.userSelection.userSelectedUserdata,
+                    userdataBytes = userdataBytes,
                     imageLabel = displayName,
                 )
             } finally {
@@ -76,8 +93,6 @@ class GsiCompatibilityChecker(
         }
 
     private fun resolvedName(uri: Uri): String {
-        val selected = session.userSelection.selectedFileName.trim()
-        if (selected.isNotEmpty()) return selected
         return runCatching { storageManager.getFilenameFromUri(uri) }
             .getOrDefault("image")
             .ifBlank { "image" }
@@ -85,7 +100,7 @@ class GsiCompatibilityChecker(
 
     private fun openStream(uri: Uri): InputStream {
         return context.contentResolver.openInputStream(uri)
-            ?: throw IOException("无法打开镜像")
+            ?: throw IOException(context.getString(R.string.compat_open_failed))
     }
 
     /**

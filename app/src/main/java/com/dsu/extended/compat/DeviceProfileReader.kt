@@ -18,7 +18,9 @@ class DeviceProfileReader {
             StatFs(Environment.getDataDirectory().absolutePath)
         }.getOrNull()
         val totalData = statFs?.let { it.blockCountLong * it.blockSizeLong } ?: 0L
-        val freeData = statFs?.let { it.availableBlocksLong * it.blockSizeLong } ?: 0L
+        val freeData = statFs?.let { it.availableBlocksLong * it.blockSizeLong } ?: -1L
+        val dynamic = readBooleanProperty("ro.boot.dynamic_partitions")
+        val retrofit = readBooleanProperty("ro.boot.dynamic_partitions_retrofit")
 
         return DeviceProfile(
             sdk = Build.VERSION.SDK_INT,
@@ -32,8 +34,11 @@ class DeviceProfileReader {
                 ?: readIntProperty("ro.board.first_api_level")
                 ?: readIntProperty("ro.vendor.build.version.sdk"),
             vndkVersion = readProperty("ro.vndk.version") ?: readProperty("ro.vndk.lite"),
-            dynamicPartitions = readBooleanProperty("ro.boot.dynamic_partitions") == true ||
-                readBooleanProperty("ro.boot.dynamic_partitions_retrofit") == true,
+            dynamicPartitions = when {
+                dynamic == true || retrofit == true -> true
+                dynamic == false -> false
+                else -> null
+            },
             bootloaderLocked = readBootloaderLocked(),
             freeDataBytes = freeData,
             totalDataBytes = totalData,

@@ -3,16 +3,13 @@ package com.dsu.extended.ui.sdialogs
 import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
@@ -51,7 +48,7 @@ import com.dsu.extended.ui.components.buttons.SecondaryButton
 @Composable
 fun GsiCompatibilitySheet(
     report: GsiCompatibilityReport,
-    onContinue: () -> Unit,
+    onContinue: (() -> Unit)? = null,
     onCancel: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -79,39 +76,51 @@ fun GsiCompatibilitySheet(
                 FindingRow(finding)
             }
 
-            Text(
-                text = stringResource(id = R.string.compat_dismiss_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            if (onContinue != null) {
+                Text(
+                    text = stringResource(id = R.string.compat_dismiss_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SecondaryButton(
+                        text = stringResource(id = R.string.compat_cancel_delete),
+                        onClick = {
+                            scope.launch {
+                                hideSheet()
+                                onCancel()
+                            }
+                        },
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    PrimaryButton(
+                        text = stringResource(
+                            id = if (report.level == CompatibilityLevel.INCOMPATIBLE) {
+                                R.string.compat_install_anyway
+                            } else {
+                                R.string.compat_continue
+                            },
+                        ),
+                        glow = report.level != CompatibilityLevel.INCOMPATIBLE,
+                        onClick = {
+                            scope.launch {
+                                hideSheet()
+                                onContinue()
+                            }
+                        },
+                    )
+                }
+            } else {
                 SecondaryButton(
-                    text = stringResource(id = R.string.compat_cancel_delete),
+                    text = stringResource(id = R.string.inspector_close_report),
                     onClick = {
                         scope.launch {
                             hideSheet()
                             onCancel()
-                        }
-                    },
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                PrimaryButton(
-                    text = stringResource(
-                        id = if (report.level == CompatibilityLevel.INCOMPATIBLE) {
-                            R.string.compat_install_anyway
-                        } else {
-                            R.string.compat_continue
-                        },
-                    ),
-                    glow = report.level != CompatibilityLevel.INCOMPATIBLE,
-                    onClick = {
-                        scope.launch {
-                            hideSheet()
-                            onContinue()
                         }
                     },
                 )
@@ -136,32 +145,14 @@ private fun SummaryCard(report: GsiCompatibilityReport) {
                 color = color,
             )
             Text(
-                text = stringResource(id = R.string.compat_boot_chance, report.estimatedBootChancePercent),
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
-                    .height(7.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(report.estimatedBootChancePercent.coerceIn(0, 100) / 100f)
-                        .height(7.dp)
-                        .clip(CircleShape)
-                        .background(color),
-                )
-            }
-            Text(
-                text = stringResource(id = R.string.compat_boot_chance_caption),
-                style = MaterialTheme.typography.bodySmall,
+                text = stringResource(
+                    id = R.string.compat_finding_counts,
+                    report.blockers.size,
+                    report.warnings.size,
+                ),
+                style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp),
+                modifier = Modifier.padding(top = 4.dp),
             )
         }
     }
@@ -169,7 +160,7 @@ private fun SummaryCard(report: GsiCompatibilityReport) {
 
 @Composable
 private fun SafetyCard(report: GsiCompatibilityReport) {
-    val limited = report.dataSafety == DataSafety.LIMITED
+    val verified = report.dataSafety == DataSafety.SAFE
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(18.dp),
@@ -179,7 +170,7 @@ private fun SafetyCard(report: GsiCompatibilityReport) {
             Icon(
                 imageVector = Icons.Rounded.Shield,
                 contentDescription = null,
-                tint = if (limited) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                tint = if (verified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier
                     .size(22.dp)
                     .padding(top = 2.dp),
@@ -188,7 +179,11 @@ private fun SafetyCard(report: GsiCompatibilityReport) {
             Column {
                 Text(
                     text = stringResource(
-                        id = if (limited) R.string.compat_data_limited_title else R.string.compat_data_safe_title,
+                        id = when (report.dataSafety) {
+                            DataSafety.SAFE -> R.string.compat_data_safe_title
+                            DataSafety.LIMITED -> R.string.compat_data_limited_title
+                            DataSafety.UNKNOWN -> R.string.compat_data_unknown_title
+                        },
                     ),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
@@ -196,7 +191,11 @@ private fun SafetyCard(report: GsiCompatibilityReport) {
                 )
                 Text(
                     text = stringResource(
-                        id = if (limited) R.string.compat_data_limited_body else R.string.compat_data_safe_body,
+                        id = when (report.dataSafety) {
+                            DataSafety.SAFE -> R.string.compat_data_safe_body
+                            DataSafety.LIMITED -> R.string.compat_data_limited_body
+                            DataSafety.UNKNOWN -> R.string.compat_data_unknown_body
+                        },
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

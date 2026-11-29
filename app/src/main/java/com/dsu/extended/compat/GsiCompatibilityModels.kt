@@ -31,6 +31,7 @@ enum class FindingSeverity {
 enum class DataSafety {
     SAFE,
     LIMITED,
+    UNKNOWN,
 }
 
 /**
@@ -43,6 +44,7 @@ enum class CompatibilityCode {
     DEVICE_NOT_TREBLE,
     DEVICE_TREBLE_UNKNOWN,
     DEVICE_NO_DYNAMIC_PARTITIONS,
+    DEVICE_DYNAMIC_PARTITIONS_UNKNOWN,
     DEVICE_DSU_RUNNING,
     DEVICE_DSU_INSTALLED,
     DEVICE_BOOTLOADER_LOCKED,
@@ -53,6 +55,7 @@ enum class CompatibilityCode {
     ABI_SUPPORTED,
     ABI_MISMATCH,
     ABI_UNKNOWN,
+    DEVICE_ABI_UNKNOWN,
 
     SDK_SUPPORTED,
     SDK_NEWER,
@@ -80,6 +83,7 @@ enum class CompatibilityCode {
     IMAGE_SIZE_MISMATCH,
     IMAGE_PROPS_UNAVAILABLE,
     IMAGE_READ_ERROR,
+    IMAGE_SCAN_INCOMPLETE,
     ZIP_NO_SYSTEM_IMAGE,
     ZIP_MULTIPLE_PARTITIONS,
 
@@ -173,7 +177,7 @@ data class DeviceProfile(
     val crossVersionSupported: Boolean?,
     val firstApiLevel: Int?,
     val vndkVersion: String?,
-    val dynamicPartitions: Boolean,
+    val dynamicPartitions: Boolean?,
     val bootloaderLocked: Boolean?,
     val freeDataBytes: Long,
     val totalDataBytes: Long,

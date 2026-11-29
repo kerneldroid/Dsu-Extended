@@ -346,7 +346,7 @@
     <string name="partitions_cancelled">Transfer cancelled.</string>
 
     <string name="inspector_title">GSI inspector</string>
-    <string name="inspector_description">Metadata and files of installed DSU images</string>
+    <string name="inspector_description">Check image compatibility and view installed image metadata</string>
     <string name="inspector_pick_image">Choose image</string>
     <string name="inspector_metadata_title">Image metadata</string>
     <string name="inspector_meta_android_version">Android version</string>
@@ -474,7 +474,7 @@
     <string name="compat_issue_read_error_title">Could not read the image</string>
     <string name="compat_issue_read_error_detail">The compatibility check failed: %1$s</string>
     <string name="compat_issue_zip_no_system_title">No system image in package</string>
-    <string name="compat_issue_zip_no_system_detail">The ZIP does not contain a .img entry. DSU packages must include a system image.</string>
+    <string name="compat_issue_zip_no_system_detail">A DSU package must contain a system.img entry.</string>
     <string name="compat_issue_zip_multiple_title">Multiple images in package</string>
     <string name="compat_issue_zip_multiple_detail">The package contains: %1$s. DSU installs the supported image entries.</string>
     <string name="compat_issue_storage_low_title">Not enough free storage</string>
@@ -588,4 +588,21 @@
     <string name="role_dsu_sideloader_author">DSU-Sideloader-Plus author</string>
     <string name="icon_desc">Icon</string>
 
+    <string name="compat_issue_device_abi_unknown_title">Device architecture unavailable</string>
+    <string name="compat_issue_device_abi_unknown_detail">The device did not report supported CPU architectures, so the image architecture could not be verified.</string>
+    <string name="compat_issue_scan_incomplete_title">Image scan incomplete</string>
+    <string name="compat_issue_scan_incomplete_detail">The scan could not verify the image structure or size within its limits. Compatibility is uncertain.</string>
+    <string name="inspector_scan_title">Check an image before installing</string>
+    <string name="inspector_scan_description">Scan a local GSI image or DSU package and compare it with this device. Storage estimates include the default 2 GiB of DSU userdata.</string>
+    <string name="inspector_scan_choose">Choose a local image</string>
+    <string name="inspector_installed_title">Installed DSU images</string>
+    <string name="inspector_loading_images">Loading installed images…</string>
+    <string name="inspector_unknown_value">Unknown</string>
+    <string name="inspector_close_report">Close report</string>
+    <string name="compat_open_failed">Could not open the image.</string>
+    <string name="compat_data_unknown_title">Storage requirement unverified</string>
+    <string name="compat_data_unknown_body">The scan could not determine whether the device has enough space for this image.</string>
+    <string name="compat_finding_counts">Blocking issues %1$d · Warnings %2$d</string>
+    <string name="compat_issue_dynamic_unknown_title">Dynamic partition support unverified</string>
+    <string name="compat_issue_dynamic_unknown_detail">The device did not report whether it supports dynamic partitions.</string>
 </resources>
