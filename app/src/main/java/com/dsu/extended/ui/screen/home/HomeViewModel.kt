@@ -28,6 +28,8 @@ import com.dsu.extended.BuildConfig
 import com.dsu.extended.R
 import com.dsu.extended.compat.GsiCompatibilityChecker
 import com.dsu.extended.core.BaseViewModel
+import com.dsu.extended.core.DsuBootConfirmation
+import com.dsu.extended.core.DsuRebootManager
 import com.dsu.extended.core.StorageManager
 import com.dsu.extended.installer.adb.AdbInstallationHandler
 import com.dsu.extended.installer.privileged.DsuInstallationHandler
@@ -547,12 +549,41 @@ class HomeViewModel @Inject constructor(
     }
 
     fun onClickRebootToDynOS() {
-        updateInstallationCard { it.copy(installationStep = InstallationStep.PROCESSING) }
-        publishDsuState(installed = true, running = true)
+        val state = _uiState.value
+        if (state.bootInProgress || state.bootConfirmation != null) return
+        requestDsuReboot(riskConfirmed = false)
+    }
+
+    fun continueDsuReboot(displayed: DsuBootConfirmation) {
+        val confirmation = _uiState.value.bootConfirmation ?: return
+        val next = confirmation.advance(displayed)
+        if (next == confirmation) return
+
+        if (next == DsuBootConfirmation.APPROVED) {
+            requestDsuReboot(riskConfirmed = true)
+        } else {
+            _uiState.update { it.copy(bootConfirmation = next) }
+        }
+    }
+
+    fun dismissDsuRebootDialog() {
+        _uiState.update { it.copy(bootConfirmation = null, bootFailed = false) }
+    }
+
+    private fun requestDsuReboot(riskConfirmed: Boolean) {
+        _uiState.update { it.copy(bootConfirmation = null, bootInProgress = true, bootFailed = false) }
         viewModelScope.launch {
-            PrivilegedProvider.run {
-                setEnable(true, true)
-                Shell.cmd("reboot").exec()
+            val result = DsuRebootManager.rebootToDsu(application, riskConfirmed)
+            _uiState.update {
+                when (result) {
+                    DsuRebootManager.Result.REQUESTED -> it
+                    DsuRebootManager.Result.FAILED -> it.copy(bootInProgress = false, bootFailed = true)
+                    DsuRebootManager.Result.STICKY, DsuRebootManager.Result.UNKNOWN -> it.copy(
+                        bootInProgress = false,
+                        bootConfirmation = DsuBootConfirmation.FIRST_WARNING,
+                        bootModeUnverified = result == DsuRebootManager.Result.UNKNOWN,
+                    )
+                }
             }
         }
     }

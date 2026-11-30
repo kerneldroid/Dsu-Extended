@@ -33,15 +33,18 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -52,6 +55,7 @@ import kotlin.system.exitProcess
 import kotlinx.coroutines.flow.collectLatest
 import com.dsu.extended.MainActivity
 import com.dsu.extended.R
+import com.dsu.extended.core.DsuBootConfirmation
 import com.dsu.extended.ui.components.AppScaffold
 import com.dsu.extended.ui.cards.DsuInfoCard
 import com.dsu.extended.ui.cards.ImageSizeCard
@@ -259,6 +263,52 @@ fun Home(
         }
 
         SheetDisplayState.NONE -> {}
+    }
+
+    uiState.bootConfirmation?.let { confirmation ->
+        val finalWarning = confirmation == DsuBootConfirmation.FINAL_WARNING
+        key(confirmation) {
+            AlertDialog(
+                onDismissRequest = homeViewModel::dismissDsuRebootDialog,
+                title = {
+                    Text(stringResource(if (finalWarning) R.string.dsu_boot_final_title else R.string.dsu_boot_warning_title))
+                },
+                text = {
+                    Text(
+                        stringResource(
+                            when {
+                                finalWarning -> R.string.dsu_boot_final_warning
+                                uiState.bootModeUnverified -> R.string.dsu_boot_unverified_warning
+                                else -> R.string.dsu_boot_sticky_warning
+                            },
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { homeViewModel.continueDsuReboot(confirmation) }) {
+                        Text(stringResource(R.string.dsu_boot_continue))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = homeViewModel::dismissDsuRebootDialog) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+            )
+        }
+    }
+
+    if (uiState.bootFailed) {
+        AlertDialog(
+            onDismissRequest = homeViewModel::dismissDsuRebootDialog,
+            title = { Text(stringResource(R.string.dsu_boot_failed_title)) },
+            text = { Text(stringResource(R.string.dsu_boot_failed_message)) },
+            confirmButton = {
+                TextButton(onClick = homeViewModel::dismissDsuRebootDialog) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
     }
 
     if (discardInProgress || discardFinishing) {

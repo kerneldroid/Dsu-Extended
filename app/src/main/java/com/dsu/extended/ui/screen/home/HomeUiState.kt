@@ -1,6 +1,7 @@
 package com.dsu.extended.ui.screen.home
 
 import com.dsu.extended.compat.GsiCompatibilityReport
+import com.dsu.extended.core.DsuBootConfirmation
 import com.dsu.extended.model.DiagnosticReport
 import com.dsu.extended.preparation.InstallationStep
 
@@ -71,6 +72,10 @@ data class HomeUiState(
     val discardInProgress: Boolean = false,
     val discardFinishing: Boolean = false,
     val compatibilityReport: GsiCompatibilityReport? = null,
+    val bootConfirmation: DsuBootConfirmation? = null,
+    val bootModeUnverified: Boolean = false,
+    val bootInProgress: Boolean = false,
+    val bootFailed: Boolean = false,
 ) {
     fun isInstalling(): Boolean {
         return installationCard.installationStep != InstallationStep.NOT_INSTALLING

@@ -77,7 +77,7 @@ class InstallationLiveUpdateNotifier(
 
         val text =
             if (canRebootToDsu) {
-                context.getString(R.string.live_update_notification_success_reboot)
+                context.getString(R.string.live_update_notification_open_reboot_controls)
             } else {
                 context.getString(R.string.live_update_notification_success)
             }

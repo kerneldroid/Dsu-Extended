@@ -22,7 +22,6 @@ import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
-import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
@@ -208,8 +207,8 @@ class DsuAppWidget : GlanceAppWidget() {
                 if (isInstalled && !isRunning && !installing) {
                     Spacer(modifier = GlanceModifier.defaultWeight())
                     Button(
-                        text = context.getString(R.string.widget_reboot),
-                        onClick = actionRunCallback<RebootToDsuActionCallback>(),
+                        text = context.getString(R.string.widget_open_reboot_controls),
+                        onClick = actionStartActivity<MainActivity>(),
                         modifier = GlanceModifier
                             .fillMaxWidth()
                             .height(46.dp)

@@ -57,4 +57,6 @@ interface IPrivilegedService {
     @nullable List<DsuFileEntry> listPartitionFiles(String prefix, String imageName, String relativePath) = 4023;
     boolean startExportPartitionFile(String prefix, String imageName, String relativePath,
             in ParcelFileDescriptor outputFd, @nullable IPartitionTransferListener listener) = 4024;
+
+    String getDsuBootMode() = 4025;
 }

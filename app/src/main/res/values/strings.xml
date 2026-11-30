@@ -104,6 +104,16 @@
     <string name="installation_finished_rootless">Image installed successfully, check your notifications to boot into dynamic system.</string>
     <string name="installation_finished">Installation finished.</string>
     <string name="reboot_into_dsu">Reboot into DSU</string>
+    <string name="dsu_boot_warning_title">DSU boot warning</string>
+    <string name="dsu_boot_sticky_warning">Sticky DSU mode is active. The device may keep booting into the GSI if it gets stuck or bootloops. Cancel to stay on the current system.</string>
+    <string name="dsu_boot_unverified_warning">The app could not verify the DSU boot mode. If sticky mode is active, a failed GSI may keep booting again. Cancel to stay on the current system.</string>
+    <string name="dsu_boot_final_title">Confirm DSU reboot</string>
+    <string name="dsu_boot_final_warning">Continue will attempt a one-time DSU boot and restart the device. Your device may still enter a bootloop, and a forced restart may not return it to the original system.</string>
+    <string name="dsu_boot_continue">Continue</string>
+    <string name="dsu_boot_failed_title">DSU reboot failed</string>
+    <string name="dsu_boot_failed_message">The app could not schedule a one-time DSU boot or request the restart.</string>
+    <string name="widget_open_reboot_controls">Open reboot controls</string>
+    <string name="live_update_notification_open_reboot_controls">Installation finished. Tap to open the reboot controls.</string>
     <string name="live_update_channel_name">Live installation updates</string>
     <string name="live_update_channel_description">Progress and state updates for DSU installation</string>
     <string name="live_update_notification_title">DSU install in progress</string>

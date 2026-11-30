@@ -1,98 +1,93 @@
 package com.dsu.extended.core
 
-import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.os.PowerManager
+import com.dsu.extended.IPrivilegedService
 import com.dsu.extended.service.PrivilegedProvider
 import com.dsu.extended.util.AppLogger
-import com.dsu.extended.util.OperationMode
-import com.dsu.extended.util.OperationModeUtils
-import com.rosan.dhizuku.api.Dhizuku
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import rikka.shizuku.Shizuku
 
-object DsuRebootManager {
+internal object DsuRebootManager {
     private const val TAG = "DsuRebootManager"
 
-    suspend fun rebootToDsu(context: Context): Boolean = withContext(Dispatchers.IO) {
-        AppLogger.i(TAG, "Reboot to DSU requested from subsystem")
+    enum class Result {
+        REQUESTED,
+        STICKY,
+        UNKNOWN,
+        FAILED,
+    }
 
-        if (PrivilegedProvider.isConnected()) {
-            val enabled = runCatching {
-                PrivilegedProvider.run {
-                    setEnable(true, true)
-                }
-                true
-            }.getOrDefault(false)
+    suspend fun rebootToDsu(context: Context, riskConfirmed: Boolean = false): Result =
+        withContext(Dispatchers.IO) {
+            val service = PrivilegedProvider.connection.SERVICE
+            val root = runCatching { Shell.getShell().isRoot }.getOrDefault(false)
+            if (service == null && !root) return@withContext Result.FAILED
 
-            if (enabled) {
-                executeSystemReboot(context)
-                return@withContext true
-            }
-        }
-
-        val mode = OperationModeUtils.getOperationMode(
-            context = context,
-            checkShizuku = Shizuku.pingBinder(),
-            checkDhizuku = runCatching { Dhizuku.init(context) && Dhizuku.isPermissionGranted() }.getOrDefault(false),
-        )
-
-        AppLogger.i(TAG, "Executing reboot strategy for mode: $mode")
-
-        when (mode) {
-            OperationMode.SYSTEM_AND_ROOT,
-            OperationMode.ROOT -> {
-                val res = Shell.cmd("gsi_tool enable -s && (svc power reboot || reboot)").exec()
-                res.isSuccess
+            if (!riskConfirmed) {
+                readBootMode(service, root).warning()?.let { return@withContext it }
             }
 
-            OperationMode.SYSTEM -> {
-                runCatching {
-                    val pm = context.getSystemService(PowerManager::class.java)
-                    pm?.reboot("dsu")
-                    true
-                }.getOrDefault(false)
+            ensureActive()
+            val armedByService = runCatching { service?.setEnable(true, true) == true }.getOrDefault(false)
+            if (!armedByService && (!root || !rootCommand("gsi_tool enable -s"))) {
+                return@withContext Result.FAILED
             }
 
-            OperationMode.SHIZUKU -> {
-                // Shizuku shell pre-11 newProcess API is not public in 13.1.5;
-                // Shizuku mode operates through the bound PrivilegedService (handled above).
-                // If the service is not connected here, fall through to in-app flow.
-                AppLogger.w(TAG, "Shizuku reboot requires bound privileged service; delegating to app")
-                false
-            }
+            var rebootRequested = false
+            try {
+                val armedMode = readBootMode(service, root)
+                if (armedMode == DsuBootMode.DISABLED) return@withContext Result.FAILED
+                if (!riskConfirmed) armedMode.warning()?.let { return@withContext it }
 
-            OperationMode.DHIZUKU -> {
-                // Dhizuku-API has no Dhizuku.reboot(); DeviceOwner reboots via DevicePolicyManager.
-                runCatching {
-                    val dpm = context.getSystemService(DevicePolicyManager::class.java)
-                    val admin = Dhizuku.getOwnerComponent()
-                    if (dpm != null && admin != null) {
-                        dpm.reboot(admin)
-                        true
-                    } else {
-                        val pm = context.getSystemService(PowerManager::class.java)
-                        pm?.reboot("dsu")
-                        true
+                ensureActive()
+                rebootRequested = requestReboot(context, root)
+                if (rebootRequested) Result.REQUESTED else Result.FAILED
+            } finally {
+                if (!rebootRequested) {
+                    val disabled = armedByService &&
+                        runCatching { service?.setEnable(false, true) == true }.getOrDefault(false)
+                    if (!disabled && !(root && rootCommand("gsi_tool disable"))) {
+                        AppLogger.w(TAG, "Could not disarm the DSU after an aborted reboot request")
                     }
-                }.getOrDefault(false)
-            }
-
-            OperationMode.ADB -> {
-                AppLogger.w(TAG, "ADB unrooted mode cannot trigger reboot autonomously")
-                false
+                }
             }
         }
+
+    private fun DsuBootMode.warning(): Result? = when (this) {
+        DsuBootMode.STICKY -> Result.STICKY
+        DsuBootMode.UNKNOWN -> Result.UNKNOWN
+        DsuBootMode.DISABLED, DsuBootMode.ONE_SHOT -> null
     }
 
-    private fun executeSystemReboot(context: Context) {
-        runCatching {
-            val pm = context.getSystemService(PowerManager::class.java)
-            pm?.reboot("dsu")
-        }.onFailure {
-            Shell.cmd("svc power reboot || reboot").exec()
-        }
+    private fun readBootMode(service: IPrivilegedService?, root: Boolean): DsuBootMode {
+        val mode = DsuBootMode.readMetadata()
+        if (mode != DsuBootMode.UNKNOWN) return mode
+
+        val privilegedMode = runCatching {
+            service?.dsuBootMode?.let(DsuBootMode::valueOf)
+        }.getOrNull()
+        if (privilegedMode != null && privilegedMode != DsuBootMode.UNKNOWN) return privilegedMode
+        if (!root) return DsuBootMode.UNKNOWN
+
+        return runCatching {
+            val directory = DsuBootMode.METADATA_DIRECTORY
+            val result = Shell.cmd("cat $directory/install_status && printf '\\n' && ls -1a $directory").exec()
+            if (!result.isSuccess) return DsuBootMode.UNKNOWN
+            DsuBootMode.fromMetadata(result.out.firstOrNull().orEmpty(), result.out.drop(1))
+        }.getOrDefault(DsuBootMode.UNKNOWN)
     }
+
+    private fun requestReboot(context: Context, root: Boolean): Boolean {
+        val power = context.getSystemService(PowerManager::class.java)
+        if (power != null && runCatching { power.reboot("dsu") }.isSuccess) return true
+        return root && rootCommand("svc power reboot || reboot")
+    }
+
+    private fun rootCommand(command: String): Boolean = runCatching {
+        val shell = Shell.getShell()
+        shell.isRoot && shell.newJob().add(command).exec().isSuccess
+    }.getOrDefault(false)
 }

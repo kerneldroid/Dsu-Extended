@@ -29,6 +29,7 @@ import org.lsposed.hiddenapibypass.HiddenApiBypass
 import com.dsu.extended.BuildConfig
 import com.dsu.extended.IPartitionTransferListener
 import com.dsu.extended.IPrivilegedService
+import com.dsu.extended.core.DsuBootMode
 import com.dsu.extended.model.DsuFileEntry
 import com.dsu.extended.model.DsuSystemMetadata
 import com.dsu.extended.util.PartitionResult
@@ -277,6 +278,8 @@ class PrivilegedService : IPrivilegedService.Stub() {
         }
         return result
     }
+
+    override fun getDsuBootMode(): String = DsuBootMode.readMetadata().name
 
     // REQUIRES MANAGE_DYNAMIC_SYSTEM
     override fun setEnable(enable: Boolean, oneShot: Boolean): Boolean {
