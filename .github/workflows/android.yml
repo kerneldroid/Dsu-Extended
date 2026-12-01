@@ -18,11 +18,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # Project pins kotlin { jvmToolchain(26) }, so the daemon JVM must be JDK 26.
-      - name: Set up JDK 26
+      # Project pins kotlin { jvmToolchain(21) }, matching sourceCompatibility/jvmTarget 21.
+      - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
-          java-version: '26'
+          java-version: '21'
           distribution: 'temurin'
 
       - name: Set up Gradle

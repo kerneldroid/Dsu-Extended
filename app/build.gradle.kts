@@ -1,4 +1,5 @@
 import com.android.build.api.dsl.ApplicationExtension
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -9,8 +10,6 @@ plugins {
     id("com.google.dagger.hilt.android")
     id("org.jmailen.kotlinter")
 }
-
-apply(from = "$rootDir/signing.gradle")
 
 extensions.configure<ApplicationExtension>("android") {
     val packageName = rootProject.extra["packageName"] as String
@@ -42,12 +41,41 @@ extensions.configure<ApplicationExtension>("android") {
         }
     }
 
+    val propFile = rootProject.file(".sign/dsu_extended.prop")
+    val envStoreFile = System.getenv("SIGNING_KEYSTORE_FILE")
+    val envStorePass = System.getenv("SIGNING_STORE_PASSWORD")
+    val envKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
+    val envKeyPass = System.getenv("SIGNING_KEY_PASSWORD")
+    val hasPropSigning = propFile.exists()
+    val hasEnvSigning = !envStoreFile.isNullOrEmpty() && !envStorePass.isNullOrEmpty()
+
     signingConfigs {
-        // Configured in signing.gradle (local props file or CI environment variables).
+        if (hasPropSigning || hasEnvSigning) {
+            create("release") {
+                if (hasPropSigning) {
+                    val props = Properties()
+                    propFile.inputStream().use { props.load(it) }
+                    storeFile = file(props.getProperty("keystore"))
+                    storePassword = props.getProperty("keystore_pw")
+                    keyAlias = props.getProperty("alias")
+                    keyPassword = props.getProperty("alias_pw")
+                } else {
+                    storeFile = rootProject.file(envStoreFile!!)
+                    storePassword = envStorePass
+                    keyAlias = envKeyAlias
+                    // PKCS12 keystores encrypt keys with the store password; a distinct
+                    // key password is only honored by legacy JKS files.
+                    keyPassword = if (!envKeyPass.isNullOrEmpty()) envKeyPass else envStorePass
+                }
+            }
+        }
     }
 
     buildTypes {
         getByName("release") {
+            if (hasPropSigning || hasEnvSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -93,7 +121,7 @@ extensions.configure<ApplicationExtension>("android") {
 }
 
 kotlin {
-    jvmToolchain(26)
+    jvmToolchain(21)
     compilerOptions {
         moduleName.set("app")
         jvmTarget.set(JvmTarget.JVM_21)
