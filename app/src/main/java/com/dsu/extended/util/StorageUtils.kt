@@ -2,6 +2,7 @@ package com.dsu.extended.util
 
 import android.os.Environment
 import android.os.StatFs
+import java.util.Locale
 
 class StorageUtils {
 
@@ -12,15 +13,12 @@ class StorageUtils {
             val blockSize = statFs.blockSizeLong
             val totalSize = statFs.blockCountLong * blockSize
             val availableSize = statFs.availableBlocksLong * blockSize
-            val hasAvailableStorage =
-                availableSize.toFloat() / totalSize.toFloat() > allowedPercentage
+            val hasAvailableStorage = totalSize > 0L &&
+                (availableSize.toFloat() / totalSize.toFloat()) > allowedPercentage
             var availSizeInGb =
-                (availableSize / 1024L / 1024L / 1024L).toInt()
+                (availableSize / 1024L / 1024L / 1024L).toInt().coerceAtLeast(0)
 
-            // Reserve 4GB (4 is a totally arbitrary number).
-            // Let say user pick a "img" file to install, this file, will be packed to "gz"
-            // the new created file, will take some space, because of that, we reserve something here.
-            // We may fix it depending on what user is installing in future.
+            // Reserve 4 GiB when space permits to account for temporary .img -> .img.gz packing.
             if (availSizeInGb >= 6) {
                 availSizeInGb -= 4
             }
@@ -30,67 +28,63 @@ class StorageUtils {
         }
 
         /**
-         * Get free storage in GB
+         * Get free storage in GiB
          */
         fun getFreeStorageGB(): Int {
-            return try {
+            return runCatching {
                 val statFs = StatFs(Environment.getDataDirectory().absolutePath)
                 val blockSize = statFs.blockSizeLong
                 val availableSize = statFs.availableBlocksLong * blockSize
-                (availableSize / 1024L / 1024L / 1024L).toInt()
-            } catch (e: Exception) {
-                0
-            }
+                (availableSize / 1024L / 1024L / 1024L).toInt().coerceAtLeast(0)
+            }.getOrDefault(0)
         }
 
         /**
-         * Get total storage in GB
+         * Get total storage in GiB
          */
         fun getTotalStorageGB(): Int {
-            return try {
+            return runCatching {
                 val statFs = StatFs(Environment.getDataDirectory().absolutePath)
                 val blockSize = statFs.blockSizeLong
                 val totalSize = statFs.blockCountLong * blockSize
-                (totalSize / 1024L / 1024L / 1024L).toInt()
-            } catch (e: Exception) {
-                0
-            }
+                (totalSize / 1024L / 1024L / 1024L).toInt().coerceAtLeast(0)
+            }.getOrDefault(0)
         }
 
         /**
          * Get used storage percentage
          */
         fun getUsedStoragePercentage(): Float {
-            return try {
+            return runCatching {
                 val statFs = StatFs(Environment.getDataDirectory().absolutePath)
                 val blockSize = statFs.blockSizeLong
                 val totalSize = statFs.blockCountLong * blockSize
+                if (totalSize <= 0L) return 0f
                 val availableSize = statFs.availableBlocksLong * blockSize
-                val usedSize = totalSize - availableSize
-                (usedSize.toFloat() / totalSize.toFloat()) * 100
-            } catch (e: Exception) {
-                0f
-            }
+                val usedSize = (totalSize - availableSize).coerceAtLeast(0L)
+                ((usedSize.toFloat() / totalSize.toFloat()) * 100f).coerceIn(0f, 100f)
+            }.getOrDefault(0f)
         }
 
         /**
-         * Format size to human readable string
+         * Format size to human-readable string
          */
         fun formatSize(bytes: Long): String {
+            val safeBytes = bytes.coerceAtLeast(0L)
             return when {
-                bytes >= 1024L * 1024L * 1024L -> {
-                    val gb = bytes / (1024.0 * 1024.0 * 1024.0)
-                    String.format("%.1f GB", gb)
+                safeBytes >= 1024L * 1024L * 1024L -> {
+                    val gb = safeBytes / (1024.0 * 1024.0 * 1024.0)
+                    String.format(Locale.US, "%.1f GB", gb)
                 }
-                bytes >= 1024L * 1024L -> {
-                    val mb = bytes / (1024.0 * 1024.0)
-                    String.format("%.1f MB", mb)
+                safeBytes >= 1024L * 1024L -> {
+                    val mb = safeBytes / (1024.0 * 1024.0)
+                    String.format(Locale.US, "%.1f MB", mb)
                 }
-                bytes >= 1024L -> {
-                    val kb = bytes / 1024.0
-                    String.format("%.1f KB", kb)
+                safeBytes >= 1024L -> {
+                    val kb = safeBytes / 1024.0
+                    String.format(Locale.US, "%.1f KB", kb)
                 }
-                else -> "$bytes B"
+                else -> "$safeBytes B"
             }
         }
     }

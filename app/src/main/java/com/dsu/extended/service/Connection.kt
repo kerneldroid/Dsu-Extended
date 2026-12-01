@@ -7,9 +7,12 @@ import com.dsu.extended.IPrivilegedService
 
 class Connection : ServiceConnection {
 
+    @Volatile
     var SERVICE: IPrivilegedService? = null
+
     fun set(service: IPrivilegedService?) {
-        if (SERVICE == null) {
+        val current = SERVICE
+        if (current == null || current.asBinder()?.isBinderAlive != true) {
             SERVICE = service
         }
     }
@@ -19,6 +22,14 @@ class Connection : ServiceConnection {
     }
 
     override fun onServiceDisconnected(name: ComponentName?) {
+        SERVICE = null
+    }
+
+    override fun onBindingDied(name: ComponentName?) {
+        SERVICE = null
+    }
+
+    override fun onNullBinding(name: ComponentName?) {
         SERVICE = null
     }
 }

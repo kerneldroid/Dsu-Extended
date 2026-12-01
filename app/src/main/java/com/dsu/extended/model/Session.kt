@@ -20,21 +20,34 @@ class UserSelection(
     fun getUserDataSizeAsGB(): String = "${(this.userSelectedUserdata / 1024L / 1024L / 1024L)}"
 
     fun setUserDataSize(size: String) {
-        userSelectedUserdata =
-            if (size.isNotEmpty()) {
-                (FilenameUtils.getDigits(size).toLong()) * 1024L * 1024L * 1024L
-            } else {
-                DSUConstants.DEFAULT_USERDATA
-            }
+        userSelectedUserdata = parseUserDataSizeBytes(size)
     }
 
     fun setImageSize(size: String) {
-        userSelectedImageSize =
-            if (size.isNotEmpty()) {
-                FilenameUtils.getDigits(size).toLong()
+        userSelectedImageSize = parseImageSizeBytes(size)
+    }
+
+    companion object {
+        private const val BYTES_PER_GIB = 1024L * 1024L * 1024L
+        private const val MAX_USERDATA_GB = 4096L
+
+        internal fun parseUserDataSizeBytes(size: String): Long {
+            val gb = FilenameUtils.getDigits(size).toLongOrNull()
+            return if (gb != null && gb > 0L) {
+                gb.coerceAtMost(MAX_USERDATA_GB) * BYTES_PER_GIB
+            } else {
+                DSUConstants.DEFAULT_USERDATA
+            }
+        }
+
+        internal fun parseImageSizeBytes(size: String): Long {
+            val parsed = FilenameUtils.getDigits(size).toLongOrNull()
+            return if (parsed != null && parsed > 0L) {
+                parsed
             } else {
                 DSUConstants.DEFAULT_IMAGE_SIZE
             }
+        }
     }
 
     fun isCustomImageSize(): Boolean {

@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.lsposed.hiddenapibypass.HiddenApiBypass
+import com.dsu.extended.compat.SparseStream
 import com.dsu.extended.model.DSUInstallationSource
 import com.dsu.extended.model.ImagePartition
 import com.dsu.extended.model.Type
@@ -205,15 +206,13 @@ class DSUInstaller(
         readOnly: Boolean = true,
         closeInput: Boolean = true,
     ) {
+        val buffered = BufferedInputStream(inputStream, Constants.STREAM_BUFFER_BYTES)
+        val sparse = SparseStream(buffered)
         try {
-            SparseInputStream(
-                BufferedInputStream(inputStream, Constants.STREAM_BUFFER_BYTES),
-            ).use { sis ->
-                installImageFromStream(partition, uncompressedSize, sis, readOnly)
-            }
+            installImageFromStream(partition, uncompressedSize, sparse, readOnly)
         } finally {
             if (closeInput) {
-                runCatching { inputStream.close() }
+                runCatching { sparse.close() }
             }
         }
     }
@@ -221,7 +220,7 @@ class DSUInstaller(
     private fun installImageFromStream(
         partition: String,
         uncompressedSize: Long,
-        sis: SparseInputStream,
+        sis: SparseStream,
         readOnly: Boolean,
     ) {
         val partitionSize = if (sis.unsparseSize != -1L) sis.unsparseSize else uncompressedSize

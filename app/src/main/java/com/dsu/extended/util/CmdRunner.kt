@@ -1,6 +1,5 @@
 package com.dsu.extended.util
 
-import com.topjohnwu.superuser.CallbackList
 import com.topjohnwu.superuser.Shell
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -12,7 +11,7 @@ object CmdRunner {
     private val activeProcesses = Collections.newSetFromMap(ConcurrentHashMap<Process, Boolean>())
 
     fun run(cmd: String): String {
-        return if (Shell.getShell().isRoot) {
+        return if (runCatching { Shell.getShell().isRoot }.getOrDefault(false)) {
             Shell.cmd(cmd).exec().out.joinToString("\n")
         } else {
             runCommandSync(cmd)
@@ -20,60 +19,77 @@ object CmdRunner {
     }
 
     fun runReadEachLine(cmd: String, onReceive: (String) -> Unit) {
-        if (Shell.getShell().isRoot) {
-            val callbackList: CallbackList<String> = object : CallbackList<String>() {
-                override fun onAddElement(s: String) {
-                    onReceive(s)
-                }
-            }
-            Shell.cmd(cmd).to(callbackList).submit()
-        } else {
-            Thread {
-                runCommandStreaming(cmd, onReceive)
-            }.start()
+        val useRoot = runCatching { Shell.getShell().isRoot }.getOrDefault(false)
+        Thread(
+            {
+                runCommandStreaming(cmd, useRoot, onReceive)
+            },
+            "dsu-cmd-stream",
+        ).apply {
+            isDaemon = true
+            start()
         }
     }
 
-    private fun runCommandStreaming(cmd: String, onReceive: (String) -> Unit) {
+    private fun runCommandStreaming(cmd: String, useRoot: Boolean, onReceive: (String) -> Unit) {
+        var process: Process? = null
         try {
-            val process = ProcessBuilder("/system/bin/sh", "-c", cmd).start()
+            val argv = if (useRoot) {
+                arrayOf("su", "-c", cmd)
+            } else {
+                arrayOf("/system/bin/sh", "-c", cmd)
+            }
+            process = ProcessBuilder(*argv)
+                .redirectErrorStream(true)
+                .start()
             activeProcesses.add(process)
-            val bufferedReader = BufferedReader(InputStreamReader(process.inputStream))
-            var line: String?
-            while (bufferedReader.readLine().also { line = it } != null) {
-                line?.let { if (it.isNotEmpty()) onReceive(it) }
+            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    val value = line ?: continue
+                    if (value.isNotEmpty()) {
+                        onReceive(value)
+                    }
+                }
             }
             process.waitFor()
-            activeProcesses.remove(process)
         } catch (e: Exception) {
             AppLogger.e("CmdRunner", "Error running command: $cmd", e)
+        } finally {
+            process?.let { p ->
+                activeProcesses.remove(p)
+                runCatching { p.destroy() }
+            }
         }
     }
 
     private fun runCommandSync(cmd: String): String {
         val output = StringBuilder()
+        var process: Process? = null
         try {
-            val process = ProcessBuilder("/system/bin/sh", "-c", cmd).start()
-            val bufferedReader = BufferedReader(InputStreamReader(process.inputStream))
-            var line: String?
-            while (bufferedReader.readLine().also { line = it } != null) {
-                line?.let { output.append(it).append("\n") }
+            process = ProcessBuilder("/system/bin/sh", "-c", cmd)
+                .redirectErrorStream(true)
+                .start()
+            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    line?.let { output.append(it).append('\n') }
+                }
             }
             process.waitFor()
         } catch (e: Exception) {
             AppLogger.e("CmdRunner", "Error running sync command: $cmd", e)
+        } finally {
+            process?.let { runCatching { it.destroy() } }
         }
         return output.toString()
     }
 
     fun destroy() {
-        if (Shell.getShell().isRoot) {
-            Shell.getShell().close()
-        }
         val iterator = activeProcesses.iterator()
         while (iterator.hasNext()) {
-            val p = iterator.next()
-            p.destroy()
+            val process = iterator.next()
+            runCatching { process.destroy() }
             iterator.remove()
         }
     }

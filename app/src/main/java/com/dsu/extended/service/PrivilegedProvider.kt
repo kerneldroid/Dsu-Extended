@@ -69,6 +69,7 @@ object PrivilegedProvider {
     }
 
     fun isConnected(): Boolean {
-        return this.connection.SERVICE != null
+        val service = this.connection.SERVICE ?: return false
+        return runCatching { service.asBinder()?.isBinderAlive == true }.getOrDefault(false)
     }
 }

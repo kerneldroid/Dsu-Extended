@@ -1,27 +1,35 @@
 #!/bin/sh
 
-# unmount sdcard
+# Optionally unmount public SD card volumes to avoid gsid SELinux allocation failures.
 umount_sd=%UNMOUNT_SD
-if [[ $umount_sd == true ]]; then
-  SDCARD=$(sm list-volumes | grep -v null | grep public)
-  if [[ $SDCARD == "" ]]; then
-    echo "已启用卸载 SD 卡选项，但未检测到 SD 卡，跳过.."
+SDCARDS=""
+if [ "$umount_sd" = "true" ]; then
+  SDCARDS=$(sm list-volumes | grep -v null | grep public | awk '{print $1}')
+  if [ -z "$SDCARDS" ]; then
+    echo "Unmount SD card is enabled, but no public SD card volume was detected; skipping."
     umount_sd=false
   else
-    echo "已启用卸载 SD 卡选项，将临时弹出 SD 卡，以避免在 SD 卡上分配 DSU.."
-    sm unmount $SDCARD
+    echo "Unmount SD card is enabled; temporarily unmounting public SD card volume(s)..."
+    for vol in $SDCARDS; do
+      sm unmount "$vol"
+    done
   fi
 fi
 
-# required prop
+# Enable Android Dynamic System Updates feature flag.
 setprop persist.sys.fflag.override.settings_dynamic_system true
 
-# invoke DSU activity
+# Launch Android DSU VerificationActivity.
 %ACTION_INSTALL
 
-echo "DSU 安装界面已启动！"
+echo "DSU installation prompt started."
 
-if [[ $umount_sd == true ]]; then
-  echo "将在 60 秒后重新挂载 SD 卡.."
-  nohup $(sleep 60 && sm mount $SDCARD) >/dev/null 2>&1 &
+if [ "$umount_sd" = "true" ] && [ -n "$SDCARDS" ]; then
+  echo "Remounting SD card volume(s) in 60 seconds..."
+  (
+    sleep 60
+    for vol in $SDCARDS; do
+      sm mount "$vol"
+    done
+  ) >/dev/null 2>&1 &
 fi
