@@ -1,9 +1,12 @@
 package com.dsu.extended.preparation
 
 import android.net.Uri
-import androidx.documentfile.provider.DocumentFile
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.Locale
 import kotlinx.coroutines.Job
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
@@ -19,21 +22,23 @@ class FileUnPacker(
 ) {
 
     private val inputFileSize = storageManager.getFilesizeFromUri(inputFile)
+    private var lastReportedProgress = -1f
 
     private fun copy(
         inputStr: InputStream,
         outputStr: OutputStream,
-        onReadedBuffer: (Long) -> Unit,
+        onBytesProcessed: (Long) -> Unit,
     ) {
         inputStr.use { input ->
             outputStr.use { output ->
-                val buffer = ByteArray(8 * 1024)
-                var n: Int
-                var readed: Long = 0
-                while (-1 != input.read(buffer).also { n = it } && !installationJob.isCancelled) {
-                    readed += n.toLong()
-                    onReadedBuffer(readed)
-                    output.write(buffer, 0, n)
+                val buffer = ByteArray(IO_BUFFER_BYTES)
+                var read: Int
+                var totalRead = 0L
+                while (input.read(buffer).also { read = it } != -1 && !installationJob.isCancelled) {
+                    if (read == 0) continue
+                    output.write(buffer, 0, read)
+                    totalRead += read.toLong()
+                    onBytesProcessed(totalRead)
                 }
                 output.flush()
             }
@@ -42,10 +47,17 @@ class FileUnPacker(
 
     fun pack(): Pair<Uri, Long> {
         val finalFile = storageManager.createDocumentFile(outputFile)
-        val inputStream = storageManager.openInputStream(inputFile)
-        val outputStream = storageManager.openOutputStream(finalFile.uri)
+        val inputStream = BufferedInputStream(storageManager.openInputStream(inputFile), IO_BUFFER_BYTES)
+        val gzipOut = try {
+            GzipCompressorOutputStream(
+                BufferedOutputStream(storageManager.openOutputStream(finalFile.uri), IO_BUFFER_BYTES),
+            )
+        } catch (t: Throwable) {
+            runCatching { inputStream.close() }
+            throw t
+        }
 
-        copy(inputStream, GzipCompressorOutputStream(outputStream)) {
+        copy(inputStream, gzipOut) {
             updateProgress(inputFileSize, it)
         }
         val fileLength = storageManager.getFilesizeFromUri(finalFile.uri)
@@ -54,28 +66,79 @@ class FileUnPacker(
 
     fun unpack(): Pair<Uri, Long> {
         val finalFile = storageManager.createDocumentFile(outputFile)
-        val inputStream = storageManager.openInputStream(inputFile)
-        val outputStream = storageManager.openOutputStream(finalFile.uri)
+        val rawInput = BufferedInputStream(storageManager.openInputStream(inputFile), IO_BUFFER_BYTES)
+        val archiveInputStream = try {
+            openArchiveStream(rawInput, storageManager.getFilenameFromUri(inputFile))
+        } catch (t: Throwable) {
+            runCatching { rawInput.close() }
+            throw t
+        }
+        val outputStream = try {
+            BufferedOutputStream(storageManager.openOutputStream(finalFile.uri), IO_BUFFER_BYTES)
+        } catch (t: Throwable) {
+            runCatching { archiveInputStream.close() }
+            throw t
+        }
 
-        val archiveInputStream =
-            with(storageManager.getFilenameFromUri(inputFile)) {
-                when {
-                    endsWith("xz") -> XZCompressorInputStream(inputStream)
-                    endsWith("gz") -> GzipCompressorInputStream(inputStream)
-                    endsWith("gzip") -> GzipCompressorInputStream(inputStream)
-                    else -> throw Exception("不支持该文件类型")
-                }
-            }
         copy(archiveInputStream, outputStream) {
-            updateProgress(inputFileSize, (archiveInputStream as? GzipCompressorInputStream)?.compressedCount
-                ?: (archiveInputStream as? XZCompressorInputStream)?.compressedCount ?: it)
+            val processed = (archiveInputStream as? GzipCompressorInputStream)?.compressedCount
+                ?: (archiveInputStream as? XZCompressorInputStream)?.compressedCount
+                ?: it
+            updateProgress(inputFileSize, processed)
         }
         val fileLength = storageManager.getFilesizeFromUri(finalFile.uri)
         return Pair(finalFile.uri, fileLength)
     }
 
-    private fun updateProgress(fileSize: Long, readed: Long) {
-        val percent: Float = readed.toFloat() / fileSize.toFloat()
-        onProgressChange(percent)
+    /**
+     * Streams a compressed image purely in memory to determine its exact
+     * uncompressed byte length without writing gigabytes to flash storage.
+     */
+    fun measureUncompressedSize(): Long {
+        val rawInput = BufferedInputStream(storageManager.openInputStream(inputFile), IO_BUFFER_BYTES)
+        val archiveInputStream = try {
+            openArchiveStream(rawInput, storageManager.getFilenameFromUri(inputFile))
+        } catch (t: Throwable) {
+            runCatching { rawInput.close() }
+            throw t
+        }
+        return archiveInputStream.use { input ->
+            val buffer = ByteArray(IO_BUFFER_BYTES)
+            var totalUncompressed = 0L
+            var read: Int
+            while (input.read(buffer).also { read = it } != -1 && !installationJob.isCancelled) {
+                if (read == 0) continue
+                totalUncompressed += read.toLong()
+                val compressed = (input as? GzipCompressorInputStream)?.compressedCount
+                    ?: (input as? XZCompressorInputStream)?.compressedCount
+                    ?: totalUncompressed
+                updateProgress(inputFileSize, compressed)
+            }
+            totalUncompressed
+        }
+    }
+
+    private fun openArchiveStream(rawInput: InputStream, filename: String): InputStream {
+        val lower = filename.lowercase(Locale.ROOT)
+        return when {
+            lower.endsWith(".xz") || lower.endsWith("xz") -> XZCompressorInputStream(rawInput)
+            lower.endsWith(".gz") || lower.endsWith(".gzip") || lower.endsWith("gz") || lower.endsWith("gzip") ->
+                GzipCompressorInputStream(rawInput)
+            else -> throw IOException("Unsupported archive file type: $filename")
+        }
+    }
+
+    private fun updateProgress(fileSize: Long, processed: Long) {
+        if (fileSize <= 0L) return
+        val percent = (processed.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
+        if (lastReportedProgress < 0f || percent >= 1f || percent - lastReportedProgress >= MIN_PROGRESS_DELTA) {
+            lastReportedProgress = percent
+            onProgressChange(percent)
+        }
+    }
+
+    private companion object {
+        const val IO_BUFFER_BYTES = 256 * 1024
+        const val MIN_PROGRESS_DELTA = 0.005f
     }
 }

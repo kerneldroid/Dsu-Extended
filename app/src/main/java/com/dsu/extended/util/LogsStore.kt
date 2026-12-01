@@ -34,6 +34,8 @@ data class StoredLogEntry(
 
 object LogsStore {
     private const val LOGS_DIR_NAME = "dsu_logs"
+    private const val STDERR_PREFIX = "stderr:"
+    private const val CMD_FAILED_PREFIX = "Command failed:"
     private val filePattern = Regex("^([a-z_]+)_([0-9]{8}_[0-9]{6})_(.+)\\.log$")
     private val timestampFileFormat = ThreadLocal.withInitial { SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US) }
 
@@ -45,10 +47,10 @@ object LogsStore {
         return dir
     }
 
-    private fun sanitizeTitle(raw: String): String {
-        val compact = raw.trim().replace("\\s+".toRegex(), "_")
-        val safe = compact.replace("[\\\\/:*?\"<>|]".toRegex(), "")
-        return safe.take(64).ifBlank { "log" }
+    internal fun sanitizeTitle(raw: String): String {
+        val safe = raw.replace("[\\\\/:*?\"<>|]".toRegex(), " ").trim()
+        val compact = safe.replace("\\s+".toRegex(), "_")
+        return compact.take(64).ifBlank { "log" }
     }
 
     fun writeLog(
@@ -57,7 +59,7 @@ object LogsStore {
         title: String,
         content: String,
     ): StoredLogEntry {
-        val timestamp = timestampFileFormat.get().format(Date())
+        val timestamp = requireNotNull(timestampFileFormat.get()).format(Date())
         val normalizedTitle = sanitizeTitle(title)
         val file = File(logsDir(context), "${type.slug}_${timestamp}_$normalizedTitle.log")
         file.writeText(content, Charsets.UTF_8)
@@ -81,7 +83,8 @@ object LogsStore {
         }
         val match = filePattern.matchEntire(file.name)
         val current = parseFile(file)
-        val timestamp = match?.groupValues?.getOrNull(2) ?: timestampFileFormat.get().format(Date(current.createdAtMillis))
+        val timestamp = match?.groupValues?.getOrNull(2)
+            ?: requireNotNull(timestampFileFormat.get()).format(Date(current.createdAtMillis))
         val type = match?.groupValues?.getOrNull(1) ?: current.type.slug
         val renamed = File(file.parentFile, "${type}_${timestamp}_${sanitizeTitle(newTitle)}.log")
         if (renamed.absolutePath == file.absolutePath) {
@@ -115,12 +118,12 @@ object LogsStore {
     private fun buildGsiSnapshotText(isRoot: Boolean): String {
         val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val builder = StringBuilder()
-        builder.appendLine("DSU Extended GSI 日志快照")
-        builder.appendLine("生成时间=$now")
-        builder.appendLine("过滤规则=仅 GSI/DSU 相关行")
+        builder.appendLine("DSU Extended GSI Log Snapshot")
+        builder.appendLine("generated_at=$now")
+        builder.appendLine("filter=GSI/DSU lines only")
         builder.appendLine("root=$isRoot")
         builder.appendLine()
-        builder.appendLine("=== GSI / DSU 属性 ===")
+        builder.appendLine("=== GSI / DSU properties ===")
         listOf(
             "gsid.image_installed",
             "ro.gsid.image_running",
@@ -135,11 +138,11 @@ object LogsStore {
         }
 
         builder.appendLine()
-        builder.appendLine("=== logcat（过滤后的 GSI/DSU 行）===")
+        builder.appendLine("=== logcat (filtered GSI/DSU lines) ===")
         val logcat = filteredOrError(
             runShell("logcat -d -b main,system,crash -v threadtime -t $MAX_LOGCAT_LINES"),
         )
-        builder.appendLine(logcat.ifBlank { "（没有与 GSI/DSU 相关的 logcat 行）" })
+        builder.appendLine(logcat.ifBlank { "(no GSI/DSU-related logcat lines)" })
 
         builder.appendLine()
         builder.appendLine("=== /data/gsi ===")
@@ -147,33 +150,33 @@ object LogsStore {
             builder.appendLine(runShell("ls -la /data/gsi 2>&1"))
             builder.appendLine(runShell("du -sh /data/gsi/* 2>&1 | tail -n 50"))
         } else {
-            builder.appendLine("Root 不可用；已跳过 /data/gsi 列表。")
+            builder.appendLine("Root unavailable; skipped /data/gsi listing.")
         }
 
         builder.appendLine()
-        builder.appendLine("=== dmesg（已过滤，末尾 $MAX_KERNEL_LINES 行）===")
+        builder.appendLine("=== dmesg (filtered, last $MAX_KERNEL_LINES lines) ===")
         if (isRoot) {
             val dmesg = filteredKernelOrError(
                 runShell("dmesg -T 2>/dev/null | tail -n $MAX_KERNEL_LINES"),
             )
-            builder.appendLine(dmesg.ifBlank { "（没有与 GSI/DSU 相关的内核日志行）" })
+            builder.appendLine(dmesg.ifBlank { "(no GSI/DSU-related kernel log lines)" })
         } else {
-            builder.appendLine("Root 不可用；已跳过 dmesg。")
+            builder.appendLine("Root unavailable; skipped dmesg.")
         }
 
         builder.appendLine()
-        builder.appendLine("=== /proc/last_kmsg（已过滤）===")
+        builder.appendLine("=== /proc/last_kmsg (filtered) ===")
         if (isRoot) {
             val lastKmsg = filteredKernelOrError(
                 runShell("cat /proc/last_kmsg 2>/dev/null | tail -n $MAX_KERNEL_LINES"),
             )
-            builder.appendLine(lastKmsg.ifBlank { "（last_kmsg 不可用或没有 GSI/DSU 相关行）" })
+            builder.appendLine(lastKmsg.ifBlank { "(last_kmsg unavailable or no GSI/DSU lines)" })
         } else {
-            builder.appendLine("Root 不可用；已跳过 last_kmsg。")
+            builder.appendLine("Root unavailable; skipped last_kmsg.")
         }
 
         builder.appendLine()
-        builder.appendLine("=== /sys/fs/pstore（已过滤）===")
+        builder.appendLine("=== /sys/fs/pstore (filtered) ===")
         if (isRoot) {
             val pstore = filteredKernelOrError(
                 runShell(
@@ -184,19 +187,19 @@ object LogsStore {
                         "else echo \"pstore not available\"; fi",
                 ),
             )
-            builder.appendLine(pstore.ifBlank { "（pstore 中没有 GSI/DSU 相关行）" })
+            builder.appendLine(pstore.ifBlank { "(no GSI/DSU lines in pstore)" })
         } else {
-            builder.appendLine("Root 不可用；已跳过 pstore。")
+            builder.appendLine("Root unavailable; skipped pstore.")
         }
 
         builder.appendLine()
-        builder.appendLine("=== 应用事件（缓冲）===")
-        builder.appendLine(AppLogger.dumpBufferedLogs().ifBlank { "（空）" })
+        builder.appendLine("=== App events (buffered) ===")
+        builder.appendLine(AppLogger.dumpBufferedLogs().ifBlank { "(empty)" })
         return builder.toString()
     }
 
     private fun filteredOrError(raw: String): String {
-        return if (raw.startsWith("标准错误：") || raw.startsWith("命令执行失败：")) {
+        return if (raw.startsWith(STDERR_PREFIX) || raw.startsWith(CMD_FAILED_PREFIX)) {
             raw
         } else {
             GsiLogFilter.filter(raw)
@@ -204,7 +207,7 @@ object LogsStore {
     }
 
     private fun filteredKernelOrError(raw: String): String {
-        return if (raw.startsWith("标准错误：") || raw.startsWith("命令执行失败：")) {
+        return if (raw.startsWith(STDERR_PREFIX) || raw.startsWith(CMD_FAILED_PREFIX)) {
             raw
         } else {
             GsiLogFilter.filterKernel(raw)
@@ -219,19 +222,19 @@ object LogsStore {
             if (out.isNotBlank()) {
                 out
             } else if (err.isNotBlank()) {
-                "标准错误：\n$err"
+                "$STDERR_PREFIX\n$err"
             } else {
-                "（空）"
+                "(empty)"
             }
         }.getOrElse {
-            "命令执行失败：${it.message}"
+            "$CMD_FAILED_PREFIX ${it.message}"
         }
     }
 
     private const val MAX_LOGCAT_LINES = 40000
     private const val MAX_KERNEL_LINES = 5000
 
-    private fun parseFile(file: File): StoredLogEntry {
+    internal fun parseFile(file: File): StoredLogEntry {
         val match = filePattern.matchEntire(file.name)
         val parsedType = StoredLogType.fromSlug(match?.groupValues?.getOrNull(1).orEmpty())
         val parsedTitle = match?.groupValues?.getOrNull(3)?.replace('_', ' ') ?: file.nameWithoutExtension
@@ -240,7 +243,7 @@ object LogsStore {
             if (parsedDate.isNullOrBlank()) {
                 file.lastModified()
             } else {
-                timestampFileFormat.get().parse(parsedDate)?.time ?: file.lastModified()
+                requireNotNull(timestampFileFormat.get()).parse(parsedDate)?.time ?: file.lastModified()
             }
         }.getOrDefault(file.lastModified())
         return StoredLogEntry(

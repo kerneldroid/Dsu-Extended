@@ -517,8 +517,8 @@ class HomeViewModel @Inject constructor(
         val configSnapshot = buildConfigSnapshot()
         val entries =
             linkedMapOf(
-                "filtered-logcat.txt" to currentUiState.installationLogs.ifBlank { "未捕获到过滤后的 logcat。" },
-                "app-events.txt" to AppLogger.dumpBufferedLogs().ifBlank { "未捕获到应用内日志。" },
+                "filtered-logcat.txt" to currentUiState.installationLogs.ifBlank { "No filtered logcat captured." },
+                "app-events.txt" to AppLogger.dumpBufferedLogs().ifBlank { "No in-app events captured." },
                 "config-snapshot.txt" to configSnapshot,
             )
         AppLogger.i(tag, "Saving logs archive", "uri" to uriToSaveLogs)
@@ -967,10 +967,10 @@ class HomeViewModel @Inject constructor(
                     appendLine(buildConfigSnapshot())
                     appendLine()
                     appendLine("=== installation logs ===")
-                    appendLine(installationLog.ifBlank { "（空）" })
+                    appendLine(installationLog.ifBlank { "(empty)" })
                     appendLine()
                     appendLine("=== app events ===")
-                    appendLine(AppLogger.dumpBufferedLogs().ifBlank { "（空）" })
+                    appendLine(AppLogger.dumpBufferedLogs().ifBlank { "(empty)" })
                 }
             runCatching {
                 LogsStore.writeLog(

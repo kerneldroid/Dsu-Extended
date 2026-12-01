@@ -6,17 +6,18 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.SharedMemory
 import java.io.BufferedInputStream
+import java.io.IOException
 import java.io.InputStream
+import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import com.dsu.extended.model.DSUInstallationSource
 import com.dsu.extended.model.ImagePartition
@@ -30,11 +31,11 @@ import com.dsu.extended.util.AppLogger
  * Based on InstallationAsyncTask from DynamicSystemInstallationService
  * DynamicSystemInstallationService/src/com/android/dynsystem/InstallationAsyncTask.java
  *
- * Calling APIs directly to install images are fast, because we can apply images directly
- * instead of preparing a file exclusively to install via DSU system-app
- * also, having access to APIs make everything more flexible.
+ * Calling APIs directly to install images is fast, because we can apply images directly
+ * instead of preparing a file exclusively to install via DSU system-app;
+ * also, having access to APIs makes everything more flexible.
  *
- * Unfortunately, this implementation has a downside, it requires "MANAGE_DYNAMIC_SYSTEM"
+ * Unfortunately, this implementation has a downside: it requires "MANAGE_DYNAMIC_SYSTEM"
  * and this permission has a protection level of "signature".
  *
  * That's why this installation way requires root.
@@ -57,19 +58,21 @@ class DSUInstaller(
         const val DEFAULT_SLOT = "dsu"
         const val SHARED_MEM_SIZE: Int = 524288
         const val MIN_PROGRESS_TO_PUBLISH = (1 shl 27).toLong()
+        internal const val MIN_PROGRESS_DELTA = 0.005f
+        internal const val STREAM_BUFFER_BYTES = 256 * 1024
     }
 
     private class MappedMemoryBuffer(var mBuffer: ByteBuffer?) :
         AutoCloseable {
         override fun close() {
-            if (mBuffer != null) {
-                SharedMemory.unmap(mBuffer!!)
+            mBuffer?.let {
+                SharedMemory.unmap(it)
                 mBuffer = null
             }
         }
     }
 
-    private val UNSUPPORTED_PARTITIONS: List<String> = listOf(
+    private val unsupportedPartitions: Set<String> = setOf(
         "vbmeta",
         "boot",
         "userdata",
@@ -79,8 +82,11 @@ class DSUInstaller(
         "scratch",
     )
 
+    private var lastPublishedPartition: String = ""
+    private var lastPublishedProgress: Float = -1f
+
     private fun isPartitionSupported(partitionName: String): Boolean =
-        !UNSUPPORTED_PARTITIONS.contains(partitionName)
+        partitionName !in unsupportedPartitions
 
     private fun getFdDup(sharedMemory: SharedMemory): ParcelFileDescriptor {
         return HiddenApiBypass.invoke(
@@ -104,22 +110,34 @@ class DSUInstaller(
             .removeSuffix(".img")
     }
 
-    private fun publishProgress(bytesRead: Long, totalBytes: Long, partition: String) {
+    private fun publishProgress(
+        bytesRead: Long,
+        totalBytes: Long,
+        partition: String,
+        force: Boolean = false,
+    ) {
         val safeBytesRead = bytesRead.coerceAtLeast(0L)
-        val fallbackTotal = runCatching { installationProgress.total_bytes }.getOrDefault(0L)
-        val safeTotal =
-            when {
-                totalBytes > 0L -> totalBytes
-                fallbackTotal > 0L -> fallbackTotal
-                else -> 0L
-            }
+        val safeTotal = if (totalBytes > 0L) {
+            totalBytes
+        } else {
+            runCatching { installationProgress.total_bytes }.getOrDefault(0L).coerceAtLeast(0L)
+        }
         val progress =
             if (safeTotal > 0L && safeBytesRead > 0L) {
                 (safeBytesRead.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
             } else {
                 0f
             }
-        onInstallationProgressUpdate(progress, partition)
+        if (force ||
+            partition != lastPublishedPartition ||
+            lastPublishedProgress < 0f ||
+            progress >= 1f ||
+            progress - lastPublishedProgress >= Constants.MIN_PROGRESS_DELTA
+        ) {
+            lastPublishedPartition = partition
+            lastPublishedProgress = progress
+            onInstallationProgressUpdate(progress, partition)
+        }
     }
 
     private fun installWritablePartition(
@@ -128,45 +146,52 @@ class DSUInstaller(
         readOnly: Boolean = false,
     ) {
         onCreatePartition(partition)
+        val created = AtomicBoolean(false)
         val job = Job()
         CoroutineScope(Dispatchers.IO + job).launch {
             if (!createNewPartition(partition, partitionSize, readOnly)) {
                 job.cancel()
                 return@launch
             }
+            created.set(true)
             job.complete()
         }
-        publishProgress(0L, partitionSize, partition)
+        publishProgress(0L, partitionSize, partition, force = true)
         var prevInstalledSize = 0L
         while (job.isActive) {
             if (installationJob.isCancelled) {
                 job.cancel()
                 return
             }
-            val installedSize = installationProgress.bytes_processed
+            val installedSize = runCatching { installationProgress.bytes_processed }.getOrDefault(0L)
             if (installedSize > prevInstalledSize + Constants.MIN_PROGRESS_TO_PUBLISH) {
                 prevInstalledSize = installedSize
                 publishProgress(installedSize, partitionSize, partition)
             }
             try {
                 Thread.sleep(100)
-            } catch (e: InterruptedException) {
+            } catch (_: InterruptedException) {
+                job.cancel()
                 return
             }
+        }
+        if (!created.get() || installationJob.isCancelled) {
+            return
         }
         if (!closePartition()) {
             AppLogger.e(tag, "Failed to close partition after write", null, "partition" to partition)
             onInstallationError(InstallationStep.ERROR_CREATE_PARTITION, partition)
+            installationJob.cancel()
             return
         }
 
         // Ensure a 100% mark is published.
         if (prevInstalledSize != partitionSize) {
-            publishProgress(partitionSize, partitionSize, partition)
+            publishProgress(partitionSize, partitionSize, partition, force = true)
         }
         AppLogger.i(
             tag,
-            "分区已安装",
+            "Partition installed",
             "partition" to partition,
             "readOnly" to readOnly,
             "partitionSize" to partitionSize,
@@ -182,7 +207,7 @@ class DSUInstaller(
     ) {
         try {
             SparseInputStream(
-                BufferedInputStream(inputStream),
+                BufferedInputStream(inputStream, Constants.STREAM_BUFFER_BYTES),
             ).use { sis ->
                 installImageFromStream(partition, uncompressedSize, sis, readOnly)
             }
@@ -210,33 +235,37 @@ class DSUInstaller(
                 MappedMemoryBuffer(sharedMemory.mapReadWrite()).use { mappedBuffer ->
                     // gsid dups the fd on setAshmem; close our copy right away.
                     getFdDup(sharedMemory).use { fdDup ->
-                    if (!setAshmem(fdDup, sharedMemory.size.toLong())) {
-                        onInstallationError(InstallationStep.ERROR, "映射安装共享内存失败")
-                        installationJob.cancel()
-                        return
-                    }
-                    publishProgress(0L, partitionSize, partition)
-                    var installedSize: Long = 0
-                    val readBuffer = ByteArray(sharedMemory.size)
-                    val buffer = mappedBuffer.mBuffer
-                    var numBytesRead: Int
-                    while (0 < sis.read(readBuffer, 0, readBuffer.size)
-                            .also { numBytesRead = it }
-                    ) {
-                        if (installationJob.isCancelled) {
-                            return
-                        }
-                        buffer!!.position(0)
-                        buffer.put(readBuffer, 0, numBytesRead)
-                        if (!submitFromAshmem(numBytesRead.toLong())) {
-                            onInstallationError(InstallationStep.ERROR, "提交分区数据块失败")
+                        if (!setAshmem(fdDup, sharedMemory.size.toLong())) {
+                            onInstallationError(
+                                InstallationStep.ERROR,
+                                "Failed to map shared memory for installation",
+                            )
                             installationJob.cancel()
                             return
                         }
-                        installedSize += numBytesRead.toLong()
-                        publishProgress(installedSize, partitionSize, partition)
-                    }
-                    publishProgress(partitionSize, partitionSize, partition)
+                        publishProgress(0L, partitionSize, partition, force = true)
+                        var installedSize = 0L
+                        val readBuffer = ByteArray(sharedMemory.size)
+                        val buffer = mappedBuffer.mBuffer
+                        var numBytesRead: Int
+                        while (sis.read(readBuffer, 0, readBuffer.size).also { numBytesRead = it } > 0) {
+                            if (installationJob.isCancelled) {
+                                return
+                            }
+                            buffer!!.position(0)
+                            buffer.put(readBuffer, 0, numBytesRead)
+                            if (!submitFromAshmem(numBytesRead.toLong())) {
+                                onInstallationError(
+                                    InstallationStep.ERROR,
+                                    "Failed to submit partition data block",
+                                )
+                                installationJob.cancel()
+                                return
+                            }
+                            installedSize += numBytesRead.toLong()
+                            publishProgress(installedSize, partitionSize, partition)
+                        }
+                        publishProgress(partitionSize, partitionSize, partition, force = true)
                     }
                 }
             }
@@ -244,11 +273,12 @@ class DSUInstaller(
         if (!closePartition()) {
             AppLogger.e(tag, "Failed to close partition after image write", null, "partition" to partition)
             onInstallationError(InstallationStep.ERROR_CREATE_PARTITION, partition)
+            installationJob.cancel()
             return
         }
         AppLogger.i(
             tag,
-            "分区已安装",
+            "Partition installed",
             "partition" to partition,
             "readOnly" to readOnly,
             "partitionSize" to partitionSize,
@@ -256,14 +286,18 @@ class DSUInstaller(
     }
 
     private fun installStreamingZipUpdate(inputStream: InputStream): Boolean {
-        ZipInputStream(inputStream).use { zis ->
+        ZipInputStream(BufferedInputStream(inputStream, Constants.STREAM_BUFFER_BYTES)).use { zis ->
             while (true) {
                 val entry = zis.nextEntry ?: break
                 val fileName = entry.name
-                if (shouldInstallEntry(fileName)) {
-                    installImageFromAnEntry(entry, zis)
-                } else {
-                    AppLogger.d(tag, "Entry skipped", "fileName" to fileName)
+                try {
+                    if (shouldInstallEntry(fileName)) {
+                        installImageFromAnEntry(entry, zis)
+                    } else {
+                        AppLogger.d(tag, "Entry skipped", "fileName" to fileName)
+                    }
+                } finally {
+                    runCatching { zis.closeEntry() }
                 }
                 if (installationJob.isCancelled) {
                     break
@@ -314,7 +348,7 @@ class DSUInstaller(
         }
         forceStopDSU()
         if (!startInstallation(Constants.DEFAULT_SLOT)) {
-            onInstallationError(InstallationStep.ERROR, "启动 DSU 安装会话失败")
+            onInstallationError(InstallationStep.ERROR, "Failed to start DSU installation session")
             return
         }
         installSessionStarted = true
@@ -344,14 +378,22 @@ class DSUInstaller(
                 val connection = url.openConnection()
                 connection.connectTimeout = 15000
                 connection.readTimeout = 60000
-                installStreamingZipUpdate(connection.getInputStream())
+                val http = connection as? HttpURLConnection
+                try {
+                    if (http != null && http.responseCode !in 200..299) {
+                        throw IOException("HTTP ${http.responseCode} while downloading DSU package")
+                    }
+                    installStreamingZipUpdate(connection.getInputStream())
+                } finally {
+                    http?.disconnect()
+                }
             }
 
             else -> {}
         }
         if (!installationJob.isCancelled) {
             if (!finishInstallation()) {
-                onInstallationError(InstallationStep.ERROR, "finishInstallation() 返回了 false")
+                onInstallationError(InstallationStep.ERROR, "finishInstallation() returned false")
                 return
             }
             AppLogger.i(tag, "Installation finished successfully")
@@ -362,11 +404,11 @@ class DSUInstaller(
 
     private fun installImages(images: List<ImagePartition>) {
         for (image in images) {
+            if (installationJob.isCancelled) {
+                break
+            }
             if (isPartitionSupported(image.partitionName)) {
                 installImage(image.partitionName, image.fileSize, image.uri)
-            }
-            if (installationJob.isCancelled) {
-                remove()
             }
         }
     }
@@ -377,14 +419,11 @@ class DSUInstaller(
             uncompressedSize,
             openInputStream(uri),
         )
-        if (installationJob.isCancelled) {
-            remove()
-        }
     }
 
     fun openInputStream(uri: Uri): InputStream {
         return requireNotNull(application.contentResolver.openInputStream(uri)) {
-            "无法为该 URI 打开输入流：$uri"
+            "Failed to open input stream for URI: $uri"
         }
     }
 
@@ -409,10 +448,10 @@ class DSUInstaller(
 
     override fun invoke() {
         runCatching { startInstallation() }.onFailure {
-            AppLogger.e(tag, "安装器发生意外失败", it)
+            AppLogger.e(tag, "Unexpected installer failure", it)
             onInstallationError(
                 InstallationStep.ERROR,
-                it.message ?: "安装器发生意外失败",
+                it.message ?: "Unexpected installer failure",
             )
         }
     }

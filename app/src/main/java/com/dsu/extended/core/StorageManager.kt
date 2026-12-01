@@ -27,10 +27,12 @@ class StorageManager(
 
     object Constants {
         const val WORKSPACE_FOLDER = "workspace_dsuextended"
+        internal const val COPY_BUFFER_BYTES = 256 * 1024
     }
 
+    @Volatile
     private var rwPathAllowedByUser: String = ""
-    private lateinit var workspaceFolder: DocumentFile
+    private var workspaceFolder: DocumentFile? = null
 
     init {
         val coroutineScope = CoroutineScope(Dispatchers.IO)
@@ -46,54 +48,57 @@ class StorageManager(
         for (folder in foldersUriPermissions) {
             val persistedUriString = folder.uri.toString()
             if (path == persistedUriString) {
-                // If folder with granted permissions doesn't exists
-                // (eg. user deleted folder, or apk data restored externally from a backup)
-                // then, we should ask user to grant permissions to a folder again
-                if (!DocumentFile.fromTreeUri(appContext, folder.uri)!!.exists()) {
+                // If the granted folder no longer exists (deleted or restored from backup),
+                // prompt the user to grant storage access again.
+                val exists = runCatching {
+                    DocumentFile.fromTreeUri(appContext, folder.uri)?.exists() == true
+                }.getOrDefault(false)
+                if (!exists) {
                     return false
                 }
 
-                // check if uri has r/w permission
                 if (folder.isWritePermission && folder.isReadPermission) {
                     rwPathAllowedByUser = path
                     return true
                 }
             } else {
-                // if we have permission in some folder we don't need to, permission to it will be revoked
-                appContext.revokeUriPermission(
-                    folder.uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
+                // Revoke stale URI permissions we no longer need.
+                runCatching {
+                    appContext.revokeUriPermission(
+                        folder.uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
             }
         }
         return false
     }
 
-    // Create/obtains a subfolder localized in path selected by user
-    // this path will be used to store images that will be utilized by DSU
-    @Throws(Exception::class)
+    // Create or obtain the workspace subfolder inside the user-selected SAF directory.
+    @Throws(IOException::class)
     private fun getWorkspaceFolder(): DocumentFile {
-        if (this::workspaceFolder.isInitialized && workspaceFolder.canRead()) {
-            return workspaceFolder
-        }
+        workspaceFolder?.takeIf { it.canRead() }?.let { return it }
 
-        if (rwPathAllowedByUser.isEmpty()) {
-            throw Exception("用户允许的路径为空，请重新授予存储权限。")
+        val allowedPath = rwPathAllowedByUser
+        if (allowedPath.isEmpty()) {
+            throw IOException("Storage folder permission is missing; please re-grant storage access.")
         }
 
         val writeableDir =
-            DocumentFile.fromTreeUri(appContext, rwPathAllowedByUser.toUri())
-                ?: throw Exception("工作目录不能为空。")
+            DocumentFile.fromTreeUri(appContext, allowedPath.toUri())
+                ?: throw IOException("Workspace directory could not be opened.")
 
-        workspaceFolder = writeableDir.findFile(Constants.WORKSPACE_FOLDER)
-            ?: writeableDir.createDirectory(Constants.WORKSPACE_FOLDER)!!
+        val resolved = writeableDir.findFile(Constants.WORKSPACE_FOLDER)
+            ?: writeableDir.createDirectory(Constants.WORKSPACE_FOLDER)
+            ?: throw IOException("Failed to create workspace directory.")
 
-        return workspaceFolder
+        workspaceFolder = resolved
+        return resolved
     }
 
     fun cleanWorkspaceFolder(deleteAlsoGzFile: Boolean) {
         for (file in getWorkspaceFolder().listFiles()) {
-            if (deleteAlsoGzFile || !file.name.toString().endsWith("gz")) {
+            if (deleteAlsoGzFile || !file.name.orEmpty().endsWith("gz", ignoreCase = true)) {
                 file.delete()
             }
         }
@@ -102,40 +107,41 @@ class StorageManager(
     private fun copyFileToSafFolder(inputFile: Uri): Uri {
         val clone: DocumentFile = createDocumentFile(getFilenameFromUri(inputFile))
         openInputStream(inputFile).use { input ->
-            openOutputStream(clone.uri).use { output -> input.copyTo(output) }
+            openOutputStream(clone.uri).use { output ->
+                input.copyTo(output, bufferSize = Constants.COPY_BUFFER_BYTES)
+            }
         }
         return clone.uri
     }
 
     fun writeStringToFile(content: String, filename: String): String {
         val file = createDocumentFile(filename)
-        val outputStream = openOutputStream(file.uri)
-        outputStream.write(content.toByteArray())
-        outputStream.close()
+        openOutputStream(file.uri).use { outputStream ->
+            outputStream.write(content.toByteArray(Charsets.UTF_8))
+        }
         return FilenameUtils.getFilePath(file.uri, false).replace("file://", "")
     }
 
     fun writeStringToExternalFileDir(content: String, filename: String): String {
         val externalFilesDir = appContext.getExternalFilesDir(null)
-            ?: throw IOException("externalFilesDir 不能为空。")
-        val newFile = File(externalFilesDir.absolutePath + "/$filename")
-        if (newFile.exists()) {
-            newFile.delete()
-        }
-        newFile.createNewFile()
-        newFile.writeBytes(content.toByteArray())
+            ?: throw IOException("External files directory is unavailable.")
+        val newFile = File(externalFilesDir, filename)
+        newFile.writeText(content, Charsets.UTF_8)
         return newFile.absolutePath
     }
 
     fun writeStringToUri(content: String, uri: Uri): String {
-        val outputStream = appContext.contentResolver.openOutputStream(uri)!!
-        outputStream.write(content.toByteArray())
-        outputStream.close()
+        val outputStream = appContext.contentResolver.openOutputStream(uri)
+            ?: throw IOException("Failed to open output stream for URI: $uri")
+        outputStream.use {
+            it.write(content.toByteArray(Charsets.UTF_8))
+        }
         return FilenameUtils.getFilePath(uri, false).replace("file://", "")
     }
 
     fun writeZipToUri(entries: Map<String, String>, uri: Uri): String {
-        val outputStream = appContext.contentResolver.openOutputStream(uri)!!
+        val outputStream = appContext.contentResolver.openOutputStream(uri)
+            ?: throw IOException("Failed to open output stream for URI: $uri")
         ZipOutputStream(outputStream).use { zipOutput ->
             entries.forEach { (entryName, entryContent) ->
                 val zipEntry = ZipEntry(entryName)
@@ -161,15 +167,18 @@ class StorageManager(
     }
 
     fun openInputStream(uri: Uri): InputStream {
-        return appContext.contentResolver.openInputStream(uri)!!
+        return appContext.contentResolver.openInputStream(uri)
+            ?: throw IOException("Failed to open input stream for URI: $uri")
     }
 
     fun openOutputStream(uri: Uri): OutputStream {
-        return appContext.contentResolver.openOutputStream(uri)!!
+        return appContext.contentResolver.openOutputStream(uri)
+            ?: throw IOException("Failed to open output stream for URI: $uri")
     }
 
     fun createDocumentFile(filename: String): DocumentFile {
-        return getWorkspaceFolder().createFile("application/octet-stream", filename)!!
+        return getWorkspaceFolder().createFile("application/octet-stream", filename)
+            ?: throw IOException("Failed to create document file: $filename")
     }
 
     fun getUriSafe(uri: Uri): Uri {
@@ -180,6 +189,6 @@ class StorageManager(
     }
 
     private fun isPathWrong(uri: Uri): Boolean {
-        return uri.path.toString().contains("msf:")
+        return uri.path.orEmpty().contains("msf:")
     }
 }

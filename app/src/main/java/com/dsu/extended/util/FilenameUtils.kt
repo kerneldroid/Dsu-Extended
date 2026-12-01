@@ -2,7 +2,6 @@ package com.dsu.extended.util
 
 import android.content.ContentResolver
 import android.content.Context
-import android.database.Cursor
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
@@ -15,7 +14,7 @@ class FilenameUtils {
          * Append text to the end of all digits containing in a string
          * @param input String containing digits
          * @param textToAppend Text that will be appended
-         * @return Formatted string, if there is no digits in "input", a empty string will be returned.
+         * @return Formatted string, if there is no digits in "input", an empty string will be returned.
          */
         fun appendToDigitsToString(input: String, textToAppend: String): String {
             var newText = input.filter { it.isDigit() } + textToAppend
@@ -26,34 +25,45 @@ class FilenameUtils {
         }
 
         /**
-         * Tries to convert DocumentFile uri to real path
-         * isn't guaranteed that will work with all kinds of path
+         * Tries to convert DocumentFile uri to real path.
+         * Not guaranteed to work with all SAF providers.
          */
         fun getFilePath(uri: Uri, addQuotes: Boolean = false): String {
-            val input = uri.path.toString()
+            val input = uri.path.orEmpty()
             val safStorage = input.substringAfter("/document/", "").replace("/tree/", "")
             val path = safStorage.substringAfter(':', "")
-            if (path.contains("/storage/emulated")) {
-                return if (addQuotes) "'file://'$path" else "file://$path"
+            val finalPath = when {
+                path.contains("/storage/emulated") -> "file://$path"
+                safStorage.contains("primary") -> "file:///storage/emulated/0/$path"
+                else -> "file:///storage/${safStorage.replace(":", "/")}"
             }
-            return if (safStorage.contains("primary")) {
-                val storagePath = "file:///storage/emulated/0/"
-                val finalPath = "$storagePath$path"
-                return if (addQuotes) "'$finalPath'" else finalPath
+            return if (addQuotes) {
+                "'${finalPath.replace("'", "'\\''")}'"
             } else {
-                val storagePath = "file:///storage/"
-                val finalPath = storagePath + safStorage.replace(":", "/")
-                if (addQuotes) "'$finalPath'" else finalPath
+                finalPath
             }
         }
 
         fun queryName(resolver: ContentResolver, uri: Uri): String {
-            val returnCursor: Cursor = resolver.query(uri, null, null, null, null)!!
-            val nameIndex: Int = returnCursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            returnCursor.moveToFirst()
-            val name: String = returnCursor.getString(nameIndex)
-            returnCursor.close()
-            return name
+            val projection = arrayOf(OpenableColumns.DISPLAY_NAME)
+            val queried = runCatching {
+                resolver.query(uri, projection, null, null, null)?.use { cursor ->
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex >= 0 && cursor.moveToFirst()) {
+                        cursor.getString(nameIndex)
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
+            if (!queried.isNullOrBlank()) {
+                return queried
+            }
+            return uri.lastPathSegment
+                ?.substringAfterLast('/')
+                ?.substringAfterLast(':')
+                ?.takeIf { it.isNotBlank() }
+                ?: "image"
         }
 
         fun getDigits(input: String): String {
@@ -61,7 +71,9 @@ class FilenameUtils {
         }
 
         fun getLengthFromFile(context: Context, uri: Uri): Long {
-            return DocumentFile.fromSingleUri(context, uri)!!.length()
+            return runCatching {
+                DocumentFile.fromSingleUri(context, uri)?.length() ?: -1L
+            }.getOrDefault(-1L)
         }
     }
 }

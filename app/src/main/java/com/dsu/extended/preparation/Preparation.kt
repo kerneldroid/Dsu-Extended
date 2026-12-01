@@ -1,7 +1,8 @@
 package com.dsu.extended.preparation
 
 import android.net.Uri
-import java.math.BigInteger
+import java.io.IOException
+import java.util.Locale
 import kotlinx.coroutines.Job
 import com.dsu.extended.core.StorageManager
 import com.dsu.extended.model.DSUConstants
@@ -30,7 +31,8 @@ class Preparation(
     }
 
     private suspend fun prepareRooted() {
-        val source: DSUInstallationSource = when (getExtension(userSelectedFileUri)) {
+        val ext = getExtension(userSelectedFileUri)
+        val source: DSUInstallationSource = when (ext) {
             "img" -> {
                 DSUInstallationSource.SingleSystemImage(
                     userSelectedFileUri,
@@ -48,7 +50,7 @@ class Preparation(
             }
 
             else -> {
-                throw Exception("不支持的文件类型")
+                throw IOException("Unsupported file type: .$ext")
             }
         }
         if (!job.isCancelled) {
@@ -67,7 +69,7 @@ class Preparation(
                 "img" -> prepareImage(userSelectedFileUri)
                 "gz", "gzip" -> prepareGz(userSelectedFileUri)
                 "zip" -> prepareZip(userSelectedFileUri)
-                else -> throw Exception("不支持的文件类型")
+                else -> throw IOException("Unsupported file type: .$fileExtension")
             }
 
         val preparedUri = preparedFilePair.first
@@ -129,45 +131,53 @@ class Preparation(
 
         onStepUpdate(InstallationStep.PROCESSING)
         val fileSize = storageManager.getFilesizeFromUri(uri)
-        val three_gb = Int.MAX_VALUE.toLong() * 1.5 // 2^32 * 0.75
 
-        // If the .gz is smaller than 3gb, then try returning the image size
-        // by reading the lasts four bytes.
-        if (fileSize < three_gb) {
+        // GZIP ISIZE (last 4 bytes, unsigned little-endian) stores uncompressed size mod 2^32.
+        // For compressed files below 3 GiB, read the footer directly to avoid scanning the stream.
+        if (fileSize in 5L until FAST_GZIP_SIZE_LIMIT_BYTES) {
             try {
                 storageManager.openInputStream(uri).use { inputStream ->
-                    var bytesToSkip = fileSize - 4
-                    while (bytesToSkip > 0) {
+                    var bytesToSkip = fileSize - 4L
+                    while (bytesToSkip > 0L) {
                         val skipped = inputStream.skip(bytesToSkip)
-                        if (skipped <= 0) break
+                        if (skipped <= 0L) break
                         bytesToSkip -= skipped
                     }
                     if (bytesToSkip == 0L) {
                         val bytes = ByteArray(4)
-                        val read = inputStream.read(bytes)
-                        if (read == 4) {
-                            bytes.reverse() // Little endian -> Big endian
-                            val imageSize = BigInteger(1, bytes).toLong()
-                            // If the image size is LOWER than the compressed file, then
-                            // the image size must be wrong.
+                        var readTotal = 0
+                        while (readTotal < 4) {
+                            val r = inputStream.read(bytes, readTotal, 4 - readTotal)
+                            if (r < 0) break
+                            readTotal += r
+                        }
+                        if (readTotal == 4) {
+                            val imageSize =
+                                (bytes[0].toLong() and 0xFFL) or
+                                    ((bytes[1].toLong() and 0xFFL) shl 8) or
+                                    ((bytes[2].toLong() and 0xFFL) shl 16) or
+                                    ((bytes[3].toLong() and 0xFFL) shl 24)
                             if (imageSize > fileSize) {
                                 return Pair(uri, imageSize)
                             }
                         }
                     }
                 }
-            } catch (e: Exception) {
-                // Ignore fast-way errors and fallback to slow-way
+            } catch (_: Exception) {
+                // Fall back to streaming uncompressed byte count below.
             }
         }
-        // If the .gz is bigger than 3gb or the fast-way returns a
-        // wrong value, we need to decompress the file and calculate
-        // the size. SLOWWWWWWWWWWWWWW
-        val outputFile = getFileName(uri)
+
+        // Count uncompressed bytes in memory without writing a multi-gigabyte copy to storage.
         onStepUpdate(InstallationStep.DECOMPRESSING_GZIP)
-        val extractedFilePair =
-            FileUnPacker(storageManager, uri, outputFile, job, onPreparationProgressUpdate).unpack()
-        return Pair(uri, extractedFilePair.second)
+        val uncompressedSize = FileUnPacker(
+            storageManager = storageManager,
+            inputFile = uri,
+            outputFile = getFileName(uri),
+            installationJob = job,
+            onProgressChange = onPreparationProgressUpdate,
+        ).measureUncompressedSize()
+        return Pair(uri, uncompressedSize)
     }
 
     private fun extractFile(uri: Uri): Pair<Uri, Long> {
@@ -198,5 +208,10 @@ class Preparation(
     private fun getExtension(uri: Uri): String {
         return storageManager.getFilenameFromUri(uri)
             .substringAfterLast(".", "")
+            .lowercase(Locale.ROOT)
+    }
+
+    private companion object {
+        const val FAST_GZIP_SIZE_LIMIT_BYTES = 3L * 1024L * 1024L * 1024L
     }
 }

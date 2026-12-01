@@ -27,21 +27,73 @@ class LogcatDiagnostic(
 ) {
 
     private val tag = this.javaClass.simpleName
+    private val lock = Any()
     private val logChunks = ArrayDeque<String>()
-    val logs: String get() = logChunks.joinToString(separator = "")
+    val logs: String
+        get() = synchronized(lock) { logChunks.joinToString(separator = "") }
     val isLogging = AtomicBoolean(false)
+    @Volatile
     var shouldLogEverything = false
 
     // Enhanced logging features
     private val logEntries = mutableListOf<LogEntry>()
+    @Volatile
     private var currentGsiInfo: GsiInfo? = null
+    @Volatile
     private var installationStartTime: Long = 0
+    @Volatile
     private var lastErrorAnalysis: ErrorAnalysis? = null
-    private val dateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
 
-    private companion object {
+    internal companion object {
         const val MAX_RETAINED_LOG_CHUNKS = 2000
         const val MAX_RETAINED_LOG_ENTRIES = 5000
+        val LOGCAT_PATTERN = Regex("^([VDIWEF])/([^:]+):\\s*(.+)$")
+        val PROGRESS_PATTERN = Regex("(progress: )([\\d+/]+)")
+        val PARTITION_PATTERN = Regex("(partition name: ([a-z+_]+))")
+        private val dateFormat =
+            ThreadLocal.withInitial { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
+
+        fun parseLogLine(line: String, nowMillis: Long = System.currentTimeMillis()): LogEntry {
+            val match = LOGCAT_PATTERN.find(line)
+            return if (match != null) {
+                val (severityStr, logTag, message) = match.destructured
+                val severity = when (severityStr) {
+                    "V" -> LogSeverity.VERBOSE
+                    "D" -> LogSeverity.DEBUG
+                    "I" -> LogSeverity.INFO
+                    "W" -> LogSeverity.WARNING
+                    "E" -> LogSeverity.ERROR
+                    "F" -> LogSeverity.FATAL
+                    else -> LogSeverity.INFO
+                }
+                LogEntry(
+                    timestamp = nowMillis,
+                    severity = severity,
+                    tag = logTag.trim(),
+                    message = message,
+                    source = "logcat",
+                )
+            } else {
+                LogEntry(
+                    timestamp = nowMillis,
+                    severity = LogSeverity.INFO,
+                    tag = "raw",
+                    message = line,
+                    source = "raw",
+                )
+            }
+        }
+
+        fun parseProgress(line: String): Pair<Float, String>? {
+            val progressMatch = PROGRESS_PATTERN.find(line) ?: return null
+            val partitionMatch = PARTITION_PATTERN.find(line) ?: return null
+            val parts = progressMatch.groupValues[2].split("/")
+            if (parts.size != 2) return null
+            val done = parts[0].toFloatOrNull() ?: return null
+            val total = parts[1].toFloatOrNull() ?: return null
+            if (total <= 0f) return null
+            return (done / total).coerceIn(0f, 1f) to partitionMatch.groupValues[2]
+        }
     }
 
     fun setGsiInfo(gsiInfo: GsiInfo) {
@@ -52,8 +104,10 @@ class LogcatDiagnostic(
         if (isLogging.get()) {
             destroy()
         }
-        logChunks.clear()
-        logEntries.clear()
+        synchronized(lock) {
+            logChunks.clear()
+            logEntries.clear()
+        }
         isLogging.set(true)
         installationStartTime = System.currentTimeMillis()
 
@@ -77,27 +131,24 @@ class LogcatDiagnostic(
                 return@runReadEachLine
             }
 
-            if (logChunks.isEmpty()) {
-                logChunks.clear()
-                logChunks.addLast(buildEnhancedHeader(prependString))
-            }
-
             if (!isLogging.get()) {
                 return@runReadEachLine
             }
 
-            // Parse and store structured log entry
             val logEntry = parseLogLine(line)
-            logEntries.add(logEntry)
-
-            // Format with timestamp and severity
             val formattedLine = formatLogLine(logEntry)
-            logChunks.addLast("$formattedLine\n")
-            while (logChunks.size > MAX_RETAINED_LOG_CHUNKS) {
-                logChunks.removeFirst()
-            }
-            if (logEntries.size > MAX_RETAINED_LOG_ENTRIES) {
-                logEntries.subList(0, logEntries.size - MAX_RETAINED_LOG_ENTRIES).clear()
+            synchronized(lock) {
+                if (logChunks.isEmpty()) {
+                    logChunks.addLast(buildEnhancedHeader(prependString))
+                }
+                logEntries.add(logEntry)
+                logChunks.addLast("$formattedLine\n")
+                while (logChunks.size > MAX_RETAINED_LOG_CHUNKS) {
+                    logChunks.removeFirst()
+                }
+                if (logEntries.size > MAX_RETAINED_LOG_ENTRIES) {
+                    logEntries.subList(0, logEntries.size - MAX_RETAINED_LOG_ENTRIES).clear()
+                }
             }
             onLogLineReceived()
 
@@ -105,68 +156,45 @@ class LogcatDiagnostic(
             if (line.contains("DynamicSystemService") && line.contains("startInstallation")) {
                 onStepUpdate(InstallationStep.INSTALLING)
                 onInstallationProgressUpdate(0F, "userdata")
-                addInfoLog("安装已开始", "DynamicSystemService")
+                addInfoLog("Installation started", "DynamicSystemService")
             }
 
             // Enhanced error detection with detailed diagnostics
-            processLogLine(line, logEntry)
+            processLogLine(line)
         }
     }
 
     private fun buildEnhancedHeader(prependString: String): String {
+        val formatter = requireNotNull(dateFormat.get())
         return buildString {
-            appendLine("╔═══════════════════════════════════════════════════════════════╗")
-            appendLine("║       DSU EXTENDED GSI 安装日志 v4.1                          ║")
-            appendLine("╚═══════════════════════════════════════════════════════════════╝")
+            appendLine("===============================================================")
+            appendLine("  DSU EXTENDED GSI INSTALLATION LOG v4.1")
+            appendLine("===============================================================")
             appendLine()
-            appendLine("📅 开始时间：${dateFormat.format(Date(installationStartTime))}")
-            appendLine("过滤规则：${if (shouldLogEverything) "无过滤 logcat" else "仅 GSI/DSU 相关标签"}")
+            appendLine("Start time: ${formatter.format(Date(installationStartTime))}")
+            appendLine("Filter: ${if (shouldLogEverything) "Unfiltered logcat" else "GSI/DSU tags only"}")
             appendLine()
             appendLine(prependString)
             appendLine()
-            appendLine("═══════════════════════════════════════════════════════════════")
-            appendLine(if (shouldLogEverything) "📋 实时 LOGCAT（无过滤）" else "📋 实时 GSI 日志")
-            appendLine("═══════════════════════════════════════════════════════════════")
+            appendLine("===============================================================")
+            appendLine(if (shouldLogEverything) "LIVE LOGCAT (UNFILTERED)" else "LIVE GSI LOGS")
+            appendLine("===============================================================")
             appendLine()
-        }
-    }
-
-    private fun parseLogLine(line: String): LogEntry {
-        val logcatPattern = Regex("^([VDIWEF])/([^:]+):\\s*(.+)$")
-        val match = logcatPattern.find(line)
-
-        return if (match != null) {
-            val (severityStr, logTag, message) = match.destructured
-            val severity = when (severityStr) {
-                "V" -> LogSeverity.VERBOSE
-                "D" -> LogSeverity.DEBUG
-                "I" -> LogSeverity.INFO
-                "W" -> LogSeverity.WARNING
-                "E" -> LogSeverity.ERROR
-                "F" -> LogSeverity.FATAL
-                else -> LogSeverity.INFO
-            }
-            LogEntry(
-                timestamp = System.currentTimeMillis(),
-                severity = severity,
-                tag = logTag.trim(),
-                message = message,
-                source = "logcat",
-            )
-        } else {
-            LogEntry(
-                timestamp = System.currentTimeMillis(),
-                severity = LogSeverity.INFO,
-                tag = "raw",
-                message = line,
-                source = "raw",
-            )
         }
     }
 
     private fun formatLogLine(entry: LogEntry): String {
-        val time = dateFormat.format(Date(entry.timestamp))
+        val time = requireNotNull(dateFormat.get()).format(Date(entry.timestamp))
         return "${entry.severity.emoji} [$time] ${entry.tag}: ${entry.message}"
+    }
+
+    private fun appendChunk(chunk: String) {
+        synchronized(lock) {
+            logChunks.addLast(chunk)
+            while (logChunks.size > MAX_RETAINED_LOG_CHUNKS) {
+                logChunks.removeFirst()
+            }
+        }
     }
 
     private fun addInfoLog(message: String, source: String) {
@@ -177,16 +205,18 @@ class LogcatDiagnostic(
             message = message,
             source = source,
         )
-        logEntries.add(entry)
-        logChunks.addLast("${formatLogLine(entry)}\n")
+        synchronized(lock) {
+            logEntries.add(entry)
+            logChunks.addLast("${formatLogLine(entry)}\n")
+        }
     }
 
-    private fun processLogLine(line: String, logEntry: LogEntry) {
+    internal fun processLogLine(line: String) {
         // Already running DSU check
         if (line.contains("We are already running in DynamicSystem")) {
             handleError(
                 InstallationStep.ERROR_ALREADY_RUNNING_DYN_OS,
-                "正在运行动态系统时无法安装 DSU",
+                "Cannot install DSU while already running in DynamicSystem",
                 ErrorSeverity.ERROR,
             )
             return
@@ -199,12 +229,12 @@ class LogcatDiagnostic(
                 line,
                 ErrorSeverity.ERROR,
                 listOf(
-                    "SELinux 正在阻止访问 SD 卡",
-                    "gsid 无法在外部存储上分配空间",
+                    "SELinux is blocking access to the SD card",
+                    "gsid cannot allocate space on external storage",
                 ),
                 listOf(
-                    "请启用「卸载 SD 卡」选项后重试",
-                    "安装带有 sepolicy 修复的 Magisk 模块",
+                    "Enable the \"Unmount SD card\" option and retry",
+                    "Install a Magisk module with sepolicy fixes",
                 ),
             )
             return
@@ -216,10 +246,10 @@ class LogcatDiagnostic(
                 InstallationStep.ERROR_NO_AVAIL_STORAGE,
                 line,
                 ErrorSeverity.ERROR,
-                listOf("可用存储空间不足，无法为 DSU 分配"),
+                listOf("Not enough free storage space for DSU allocation"),
                 listOf(
-                    "请释放设备存储空间",
-                    "删除不常用的应用和文件",
+                    "Free up internal storage space",
+                    "Remove unused apps and large files",
                 ),
             )
             return
@@ -234,14 +264,14 @@ class LogcatDiagnostic(
                 InstallationStep.ERROR_F2FS_WRONG_PATH,
                 line,
                 ErrorSeverity.ERROR,
-                listOf("内核将 f2fs 注册为 f2fs_dev 而不是 f2fs"),
+                listOf("Kernel registers f2fs as f2fs_dev instead of f2fs"),
                 listOf(
                     if (Build.VERSION.SDK_INT >= 35) {
-                        "使用包含 A15/A16 f2fs_dev 回退补丁的自定义 gsid 构建"
+                        "Use a custom gsid build with the A15/A16 f2fs_dev fallback patch"
                     } else {
-                        "安装包含自定义 gsid 二进制的 Magisk 模块"
+                        "Install a Magisk module providing a patched gsid binary"
                     },
-                    "使用能正确注册 f2fs 的内核",
+                    "Use a kernel that registers f2fs under the standard sysfs path",
                 ),
             )
             return
@@ -255,10 +285,10 @@ class LogcatDiagnostic(
                 InstallationStep.ERROR_SELINUX,
                 line,
                 ErrorSeverity.ERROR,
-                listOf("SELinux 拒绝访问块设备"),
+                listOf("SELinux denied access to the block device"),
                 listOf(
-                    "执行：setenforce 0（需要 Root）",
-                    "安装带有 sepolicy 修复的 Magisk 模块",
+                    "Run: setenforce 0 (requires Root)",
+                    "Install a Magisk module with sepolicy fixes",
                 ),
             )
             return
@@ -270,10 +300,10 @@ class LogcatDiagnostic(
                 InstallationStep.ERROR_EXTENTS,
                 line,
                 ErrorSeverity.ERROR,
-                listOf("存储过于碎片化，无法分配"),
+                listOf("Storage is too fragmented for DSU allocation"),
                 listOf(
-                    "安装提高 extent 上限的 Magisk 模块",
-                    "请释放空间并重启后重试",
+                    "Install a Magisk module that raises the extent limit",
+                    "Free up space, reboot, and retry",
                 ),
             )
             return
@@ -289,7 +319,7 @@ class LogcatDiagnostic(
             return
         }
 
-        // NEW: AVB verification errors
+        // AVB verification errors
         if (line.contains("avb_slot_verify") ||
             line.contains("dm-verity") ||
             (line.contains("Verification") && line.contains("failed"))
@@ -299,19 +329,19 @@ class LogcatDiagnostic(
                 line,
                 ErrorSeverity.CRITICAL,
                 listOf(
-                    "AVB（Android Verified Boot）校验失败",
-                    "dm-verity 正在阻止 GSI 启动",
+                    "AVB (Android Verified Boot) verification failed",
+                    "dm-verity is preventing the GSI from booting",
                 ),
                 listOf(
-                    "刷入已禁用校验的 vbmeta 镜像",
-                    "执行：fastboot flash vbmeta vbmeta_disabled.img --disable-verity --disable-verification",
-                    "参见：https://developer.android.com/topic/generic-system-image#flash-gsi",
+                    "Flash a vbmeta image with verification disabled",
+                    "Run: fastboot flash vbmeta vbmeta_disabled.img --disable-verity --disable-verification",
+                    "See: https://developer.android.com/topic/generic-system-image#flash-gsi",
                 ),
             )
             return
         }
 
-        // NEW: Kernel panic detection
+        // Kernel panic detection
         if (line.contains("kernel panic", ignoreCase = true) ||
             line.contains("Unable to handle kernel", ignoreCase = true)
         ) {
@@ -320,18 +350,18 @@ class LogcatDiagnostic(
                 line,
                 ErrorSeverity.CRITICAL,
                 listOf(
-                    "检测到内核崩溃——GSI 可能不兼容",
-                    "GSI 与设备的内核版本不匹配",
+                    "Kernel panic detected — the GSI may be incompatible",
+                    "The GSI does not match the device kernel version",
                 ),
                 listOf(
-                    "请尝试为您的内核版本构建的其他 GSI",
-                    "请检查 GSI 与您设备的兼容性",
+                    "Try a different GSI build targeting your kernel version",
+                    "Check GSI compatibility for your device",
                 ),
             )
             return
         }
 
-        // NEW: Vendor mismatch
+        // Vendor mismatch
         if (line.contains("vendor") &&
             (line.contains("mismatch") || line.contains("incompatible") || line.contains("failed"))
         ) {
@@ -339,16 +369,16 @@ class LogcatDiagnostic(
                 InstallationStep.ERROR_VENDOR_MISMATCH,
                 line,
                 ErrorSeverity.ERROR,
-                listOf("vendor 镜像与此 GSI 不兼容"),
+                listOf("Vendor partition is incompatible with this GSI"),
                 listOf(
-                    "请确保 GSI 与您的 vendor VNDK 版本匹配",
-                    "请尝试为您的 Android 版本构建的 GSI",
+                    "Verify the GSI matches your vendor VNDK version",
+                    "Try a GSI built for your device's Android version",
                 ),
             )
             return
         }
 
-        // NEW: Super partition errors
+        // Super partition errors
         if (line.contains("super") &&
             (line.contains("failed") || line.contains("error") || line.contains("cannot"))
         ) {
@@ -356,16 +386,16 @@ class LogcatDiagnostic(
                 InstallationStep.ERROR_SUPER_PARTITION,
                 line,
                 ErrorSeverity.ERROR,
-                listOf("Super 分区操作失败"),
+                listOf("Super partition operation failed"),
                 listOf(
-                    "设备可能无法正确支持动态分区",
-                    "请在可用空间更多时重试",
+                    "The device may not properly support dynamic partitions",
+                    "Retry with more free internal storage",
                 ),
             )
             return
         }
 
-        // NEW: System server crash
+        // System server crash
         if (line.contains("system_server") &&
             (line.contains("crash") || line.contains("died") || line.contains("killed"))
         ) {
@@ -373,16 +403,16 @@ class LogcatDiagnostic(
                 InstallationStep.ERROR_SYSTEM_SERVER_CRASH,
                 line,
                 ErrorSeverity.ERROR,
-                listOf("系统服务在启动过程中崩溃"),
+                listOf("system_server crashed during boot"),
                 listOf(
-                    "该 GSI 可能与您的设备存在兼容性问题",
-                    "请尝试更稳定的 GSI 构建",
+                    "This GSI may have compatibility issues with your device",
+                    "Try a more stable GSI build",
                 ),
             )
             return
         }
 
-        // NEW: VNDK mismatch
+        // VNDK mismatch
         if (line.contains("VNDK") &&
             (line.contains("mismatch") || line.contains("version") || line.contains("incompatible"))
         ) {
@@ -390,10 +420,10 @@ class LogcatDiagnostic(
                 InstallationStep.ERROR_VNDK_MISMATCH,
                 line,
                 ErrorSeverity.ERROR,
-                listOf("检测到 VNDK 版本不匹配"),
+                listOf("VNDK version mismatch detected"),
                 listOf(
-                    "检查设备的 VNDK 版本：getprop ro.vndk.version",
-                    "请使用与您 VNDK 版本匹配的 GSI",
+                    "Check your device VNDK version: getprop ro.vndk.version",
+                    "Use a GSI matching your device's VNDK version",
                 ),
             )
             return
@@ -401,20 +431,9 @@ class LogcatDiagnostic(
 
         // Progress tracking
         if (line.contains("IN_PROGRESS")) {
-            if (line.contains("progress:") && line.contains("partition name:")) {
-                try {
-                    val progressRgx = "(progress: )([\\d+/]+)".toRegex()
-                    val partitionRgx = "(partition name: ([a-z+_]+))".toRegex()
-
-                    val progressText = progressRgx.find(line)!!.groupValues[2].split("/")
-                    val progress = (progressText[0].toFloat() / progressText[1].toFloat())
-
-                    val partitionText = partitionRgx.find(line)!!.groupValues[2]
-
-                    onInstallationProgressUpdate(progress, partitionText)
-                } catch (_: Exception) {
-                    onStepUpdate(InstallationStep.PROCESSING_LOG_READABLE)
-                }
+            val parsed = parseProgress(line)
+            if (parsed != null) {
+                onInstallationProgressUpdate(parsed.first, parsed.second)
             } else {
                 onStepUpdate(InstallationStep.PROCESSING_LOG_READABLE)
             }
@@ -422,7 +441,7 @@ class LogcatDiagnostic(
 
         // Success detection
         if (line.contains("READY") && line.contains("INSTALL_COMPLETED")) {
-            addInfoLog("安装成功完成！", "DynamicSystemService")
+            addInfoLog("Installation completed successfully", "DynamicSystemService")
             generateFinalDiagnosticReport(true)
             onInstallationSuccess()
             destroy()
@@ -440,7 +459,7 @@ class LogcatDiagnostic(
         }
 
         if (line.contains("postStatus(): statusCode=3")) {
-            addInfoLog("安装成功完成！", "DynSystemInstallationService")
+            addInfoLog("Installation completed successfully", "DynSystemInstallationService")
             generateFinalDiagnosticReport(true)
             onInstallationSuccess()
             destroy()
@@ -460,28 +479,29 @@ class LogcatDiagnostic(
         possibleCauses: List<String> = emptyList(),
         suggestions: List<String> = emptyList(),
     ) {
-        // Log error with enhanced formatting
         val errorEntry = LogEntry(
             timestamp = System.currentTimeMillis(),
             severity = LogSeverity.ERROR,
             tag = "DsuExtended",
-            message = "错误：${step.name}",
+            message = "Error: ${step.name}",
             source = "error_handler",
         )
-        logEntries.add(errorEntry)
-        logChunks.addLast("\n${formatLogLine(errorEntry)}\n")
+        synchronized(lock) {
+            logEntries.add(errorEntry)
+            logChunks.addLast("\n${formatLogLine(errorEntry)}\n")
 
-        if (possibleCauses.isNotEmpty()) {
-            logChunks.addLast("┌─ 可能的原因：\n")
-            possibleCauses.forEach { cause ->
-                logChunks.addLast("│  • $cause\n")
+            if (possibleCauses.isNotEmpty()) {
+                logChunks.addLast("Possible causes:\n")
+                possibleCauses.forEach { cause ->
+                    logChunks.addLast("  - $cause\n")
+                }
             }
-        }
 
-        if (suggestions.isNotEmpty()) {
-            logChunks.addLast("├─ 建议：\n")
-            suggestions.forEach { suggestion ->
-                logChunks.addLast("│  💡 $suggestion\n")
+            if (suggestions.isNotEmpty()) {
+                logChunks.addLast("Suggestions:\n")
+                suggestions.forEach { suggestion ->
+                    logChunks.addLast("  - $suggestion\n")
+                }
             }
         }
 
@@ -504,33 +524,35 @@ class LogcatDiagnostic(
             wasSuccessful = wasSuccessful,
         )
 
+        val entriesSnapshot = synchronized(lock) { logEntries.toList() }
         val report = DiagnosticReport(
             gsiInfo = currentGsiInfo,
             installationInfo = installationInfo,
-            logs = logEntries,
+            logs = entriesSnapshot,
         )
 
         onDiagnosticReportGenerated?.invoke(report)
 
-        // Append diagnostic summary to logs
-        logChunks.addLast("\n")
-        logChunks.addLast("═══════════════════════════════════════════════════════════════\n")
-        logChunks.addLast("📊 诊断摘要\n")
-        logChunks.addLast("═══════════════════════════════════════════════════════════════\n")
-        logChunks.addLast("状态：${if (wasSuccessful) "✅ 成功" else "❌ 失败"}\n")
-        logChunks.addLast("耗时：${(System.currentTimeMillis() - installationStartTime) / 1000}s\n")
-
-        if (!wasSuccessful && report.errorAnalysis != null) {
-            logChunks.addLast("错误类型：${report.errorAnalysis.errorType}\n")
-            logChunks.addLast("严重程度：${report.errorAnalysis.severity.emoji} ${report.errorAnalysis.severity.name}\n")
-        }
-
-        if (report.suggestions.isNotEmpty()) {
-            logChunks.addLast("\n💡 建议：\n")
-            report.suggestions.forEachIndexed { index, suggestion ->
-                logChunks.addLast("${index + 1}. $suggestion\n")
+        val summary = buildString {
+            appendLine()
+            appendLine("===============================================================")
+            appendLine("DIAGNOSTIC SUMMARY")
+            appendLine("===============================================================")
+            appendLine("Status: ${if (wasSuccessful) "SUCCESS" else "FAILED"}")
+            appendLine("Duration: ${(System.currentTimeMillis() - installationStartTime) / 1000}s")
+            if (!wasSuccessful && report.errorAnalysis != null) {
+                appendLine("Error type: ${report.errorAnalysis.errorType}")
+                appendLine("Severity: ${report.errorAnalysis.severity.name}")
+            }
+            if (report.suggestions.isNotEmpty()) {
+                appendLine()
+                appendLine("Suggestions:")
+                report.suggestions.forEachIndexed { index, suggestion ->
+                    appendLine("${index + 1}. $suggestion")
+                }
             }
         }
+        appendChunk(summary)
     }
 
     fun destroy() {

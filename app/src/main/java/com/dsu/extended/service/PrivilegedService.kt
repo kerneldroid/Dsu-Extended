@@ -81,7 +81,8 @@ class PrivilegedService : IPrivilegedService.Stub() {
     private var ACTIVITY_MANAGER: IActivityManager? = null
 
     private fun requiresActivityManager(): Boolean {
-        if (ACTIVITY_MANAGER == null) {
+        val current = ACTIVITY_MANAGER
+        if (current == null || !current.asBinder().isBinderAlive) {
             val binder = getBinder("activity") ?: return false
             ACTIVITY_MANAGER = IActivityManager.Stub.asInterface(binder)
         }
@@ -137,7 +138,8 @@ class PrivilegedService : IPrivilegedService.Stub() {
     private var PACKAGE_MANAGER: IPackageManager? = null
 
     private fun requiresPackageManager(): Boolean {
-        if (PACKAGE_MANAGER == null) {
+        val current = PACKAGE_MANAGER
+        if (current == null || !current.asBinder().isBinderAlive) {
             val binder = getBinder("package") ?: return false
             PACKAGE_MANAGER = IPackageManager.Stub.asInterface(binder)
         }
@@ -154,7 +156,8 @@ class PrivilegedService : IPrivilegedService.Stub() {
     private var STORAGE_MANAGER: IStorageManager? = null
 
     private fun requiresStorageManager(): Boolean {
-        if (STORAGE_MANAGER == null) {
+        val current = STORAGE_MANAGER
+        if (current == null || !current.asBinder().isBinderAlive) {
             val binder = getBinder("mount") ?: return false
             STORAGE_MANAGER = IStorageManager.Stub.asInterface(binder)
         }
@@ -199,7 +202,8 @@ class PrivilegedService : IPrivilegedService.Stub() {
     private var DYNAMIC_SYSTEM: IDynamicSystemService? = null
 
     private fun requiresDynamicSystem(): Boolean {
-        if (DYNAMIC_SYSTEM == null) {
+        val current = DYNAMIC_SYSTEM
+        if (current == null || !current.asBinder().isBinderAlive) {
             val binder = getBinder("dynamic_system") ?: return false
             DYNAMIC_SYSTEM = IDynamicSystemService.Stub.asInterface(binder)
         }
@@ -362,7 +366,8 @@ class PrivilegedService : IPrivilegedService.Stub() {
     }
 
     private fun requiresGsiService(): IGsiService {
-        GSI_SERVICE?.let { return it }
+        GSI_SERVICE?.takeIf { it.asBinder().isBinderAlive }?.let { return it }
+        GSI_SERVICE = null
         val binder = getBinderOrNull("gsiservice")
             ?: run {
                 setProp("ctl.start", "gsid")
@@ -372,7 +377,7 @@ class PrivilegedService : IPrivilegedService.Stub() {
                     Thread.sleep(100L)
                     found = getBinderOrNull("gsiservice")
                 }
-                found ?: throw IllegalStateException("gsiservice 不可用")
+                found ?: throw IllegalStateException("gsiservice is unavailable")
             }
         return IGsiService.Stub.asInterface(binder).also { GSI_SERVICE = it }
     }
@@ -478,23 +483,30 @@ class PrivilegedService : IPrivilegedService.Stub() {
             beginTransfer(listener)
         }
         transferExecutor().execute {
-            val result = runGsiOperation {
-                val gsi = requiresGsiService()
-                val imageService = gsi.openImageService(prefix)
-                if (!imageService.backingImageExists(imageName)) {
-                    return@runGsiOperation PartitionResult.NOT_FOUND
+            val result = try {
+                imageFd.use { pfd ->
+                    runGsiOperation {
+                        val gsi = requiresGsiService()
+                        val imageService = gsi.openImageService(prefix)
+                        if (!imageService.backingImageExists(imageName)) {
+                            return@runGsiOperation PartitionResult.NOT_FOUND
+                        }
+                        if (imageService.isImageMapped(name)) {
+                            imageService.unmapImageDevice(name)
+                        }
+                        val mappedImage = MappedImage()
+                        imageService.mapImageDevice(name, PartitionResult.MAP_TIMEOUT_MS, mappedImage)
+                        try {
+                            exportToStream(imageService, name, mappedImage.path, pfd)
+                        } finally {
+                            runCatching { imageService.unmapImageDevice(imageName) }
+                        }
+                        PartitionResult.OK
+                    }
                 }
-                if (imageService.isImageMapped(name)) {
-                    imageService.unmapImageDevice(name)
-                }
-                val mappedImage = MappedImage()
-                imageService.mapImageDevice(name, PartitionResult.MAP_TIMEOUT_MS, mappedImage)
-                try {
-                    exportToStream(imageService, name, mappedImage.path, imageFd)
-                } finally {
-                    imageService.unmapImageDevice(imageName)
-                }
-                PartitionResult.OK
+            } catch (e: Exception) {
+                Log.e(BuildConfig.APPLICATION_ID, "export transfer failed", e)
+                PartitionResult.IO_ERROR
             }
             finishTransfer(result)
         }
@@ -605,12 +617,19 @@ class PrivilegedService : IPrivilegedService.Stub() {
             mapped = true
             copyStreamToDevice(imageFd, mappedImage.path, imageSize)
         } catch (e: Exception) {
-            runCatching { if (mapped) imageService.unmapImageDevice(imageName) }
-            runCatching { if (created) imageService.deleteBackingImage(imageName) }
+            if (mapped) {
+                runCatching { imageService.unmapImageDevice(imageName) }
+                mapped = false
+            }
+            if (created) {
+                runCatching { imageService.deleteBackingImage(imageName) }
+            }
             throw e
         } finally {
-            runCatching { if (mapped) imageService.unmapImageDevice(imageName) }
-            imageFd.close()
+            if (mapped) {
+                runCatching { imageService.unmapImageDevice(imageName) }
+            }
+            runCatching { imageFd.close() }
         }
     }
 
@@ -673,7 +692,7 @@ class PrivilegedService : IPrivilegedService.Stub() {
                 }
                 output.fd.sync()
                 if (copied != totalBytes) {
-                    throw IllegalStateException("复制不完整：$copied / $totalBytes")
+                    throw IllegalStateException("Incomplete copy: $copied / $totalBytes")
                 }
                 transferListener?.onProgress(copied, totalBytes)
             }
@@ -737,11 +756,11 @@ class PrivilegedService : IPrivilegedService.Stub() {
                     ?: emptyMap()
                 DsuSystemMetadata(
                     sdkVersion = props["ro.build.version.sdk"]?.toIntOrNull() ?: 0,
-                    androidVersion = props["ro.build.version.release"].orEmpty().ifEmpty { "未知" },
-                    cpuAbi = props["ro.product.cpu.abi"].orEmpty().ifEmpty { "未知" },
-                    vndkVersion = props["ro.vndk.version"] ?: props["ro.vndk.lite"] ?: "无",
-                    securityPatch = props["ro.build.version.security_patch"].orEmpty().ifEmpty { "未知" },
-                    buildFingerprint = props["ro.build.fingerprint"].orEmpty().ifEmpty { "未知" },
+                    androidVersion = props["ro.build.version.release"].orEmpty().ifEmpty { "Unknown" },
+                    cpuAbi = props["ro.product.cpu.abi"].orEmpty().ifEmpty { "Unknown" },
+                    vndkVersion = props["ro.vndk.version"] ?: props["ro.vndk.lite"] ?: "None",
+                    securityPatch = props["ro.build.version.security_patch"].orEmpty().ifEmpty { "Unknown" },
+                    buildFingerprint = props["ro.build.fingerprint"].orEmpty().ifEmpty { "Unknown" },
                     isTrebleCompliant = props["ro.treble.enabled"]?.toBoolean() ?: true,
                 )
             }
@@ -853,12 +872,12 @@ class PrivilegedService : IPrivilegedService.Stub() {
         val gsi = requiresGsiService()
         runCatching {
             if (!requiresDynamicSystem()) {
-                throw IllegalStateException("dynamic_system 服务不可用")
+                throw IllegalStateException("dynamic_system service is unavailable")
             }
             check(DYNAMIC_SYSTEM?.isInUse != true) { "DSU is running" }
         }.onFailure {
             teardownInspectorMount()
-            throw IllegalStateException("DSU 运行期间无法检查镜像", it)
+            throw IllegalStateException("Cannot inspect image while DSU is running", it)
         }
 
         synchronized(inspectorLock) {
@@ -873,10 +892,10 @@ class PrivilegedService : IPrivilegedService.Stub() {
             teardownInspectorMount()
         }
 
-        if (!isRootProcess()) throw IllegalStateException("挂载需要 root 权限")
+        if (!isRootProcess()) throw IllegalStateException("Root access is required to mount image")
         val imageService = gsi.openImageService(prefix)
         if (!imageService.backingImageExists(imageName)) {
-            throw IllegalStateException("缺少镜像")
+            throw IllegalStateException("Backing image not found")
         }
         if (imageService.isImageMapped(imageName)) {
             imageService.unmapImageDevice(imageName)
@@ -886,7 +905,7 @@ class PrivilegedService : IPrivilegedService.Stub() {
         val mountRoot = File(INSPECT_MOUNT_BASE, "${imageName.removeSuffix(".img")}_$hash").apply { mkdirs() }
         val mappedImage = MappedImage()
         imageService.mapImageDevice(imageName, PartitionResult.MAP_TIMEOUT_MS, mappedImage)
-        val devicePath = mappedImage.path ?: error("映射的设备路径为空")
+        val devicePath = mappedImage.path ?: error("Mapped device path is empty")
 
         var mounted = false
         try {

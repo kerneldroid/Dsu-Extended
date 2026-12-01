@@ -1,5 +1,7 @@
 package com.dsu.extended.util
 
+import java.util.Locale
+
 /**
  * Keeps only log lines that belong to DSU/GSI. gsid and the dynamic system
  * services are always kept; noisy tags such as init, vold, kernel and
@@ -89,7 +91,7 @@ object GsiLogFilter {
         val trimmed = line.trim()
         if (trimmed.isEmpty()) return false
         if (isSectionMarker(trimmed)) return true
-        val tag = extractTag(trimmed)?.lowercase()
+        val tag = extractTag(trimmed)?.lowercase(Locale.ROOT)
         if (tag != null && tag in alwaysTags) return true
         return containsKeyword(trimmed, keywords)
     }
@@ -101,7 +103,7 @@ object GsiLogFilter {
             val trimmed = line.trim()
             if (trimmed.isEmpty()) return@filterLines false
             if (isSectionMarker(trimmed)) return@filterLines true
-            val tag = extractTag(trimmed)?.lowercase()
+            val tag = extractTag(trimmed)?.lowercase(Locale.ROOT)
             if (tag != null && tag in alwaysTags) return@filterLines true
             containsKeyword(trimmed, kernelKeywords)
         }
@@ -131,7 +133,7 @@ object GsiLogFilter {
     }
 
     private fun containsKeyword(line: String, words: List<String>): Boolean {
-        val lower = line.lowercase()
+        val lower = line.lowercase(Locale.ROOT)
         return words.any { lower.contains(it) }
     }
 

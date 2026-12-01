@@ -68,6 +68,7 @@ internal class Ext4Image(private val source: SeekableSource) {
     private var firstDataBlock = 0L
     private var is64Bit = false
     private var extentNodes = 0
+    private val groupInodeTableCache = HashMap<Long, Long>()
 
     fun open(): Info? {
         val superblock = source.readExactly(SUPERBLOCK_OFFSET, SUPERBLOCK_SIZE) ?: return null
@@ -114,6 +115,7 @@ internal class Ext4Image(private val source: SeekableSource) {
             featureRoCompat = roCompat,
         )
         info = parsed
+        groupInodeTableCache.clear()
         return parsed
     }
 
@@ -157,6 +159,7 @@ internal class Ext4Image(private val source: SeekableSource) {
                 var blocksLeft = run.length
                 while (blocksLeft > 0L) {
                     if (blockReads++ >= maxBlockReads) return out
+                    if (logical > size.toLong() / blockSize) break
                     val destination = logical * blockSize
                     if (destination >= size) break
                     val offset = destination.toInt()
@@ -210,8 +213,10 @@ internal class Ext4Image(private val source: SeekableSource) {
             val child = le32(data, offset).toLong() and 0xFFFFFFFFL
             val recordLength = le16(data, offset + 4)
             val nameLength = data[offset + 6].toInt() and 0xFF
-            if (child == 0L || recordLength < 8 || offset + recordLength > data.size) break
-            if (nameLength in 1..(recordLength - 8)) {
+            if (recordLength < 8 || offset + recordLength > data.size) break
+            // In ext4, deleted/unused entries have inode == 0 but valid recordLength;
+            // skip them instead of aborting the rest of the directory block.
+            if (child != 0L && nameLength in 1..(recordLength - 8)) {
                 val name = String(data, offset + 8, nameLength, StandardCharsets.UTF_8)
                 if (name != "." && name != "..") entries[name] = child
             }
@@ -300,21 +305,22 @@ internal class Ext4Image(private val source: SeekableSource) {
 
     private fun readInode(number: Long): Inode? {
         if (number <= 0L || inodesPerGroup <= 0) return null
-        val index = (number - 1).toInt()
-        val group = index / inodesPerGroup
-        val inGroup = index % inodesPerGroup
-        val descriptorOffset = (firstDataBlock + 1) * (info?.blockSize ?: return null) +
-            group.toLong() * descriptorSize
-        val descriptor = source.readExactly(descriptorOffset, maxOf(descriptorSize, 64)) ?: return null
-        if (descriptor.size < 32) return null
-        var inodeTable = le32(descriptor, 8).toLong() and 0xFFFFFFFFL
-        if (is64Bit && descriptor.size >= 44) {
-            inodeTable = inodeTable or
-                ((le32(descriptor, 40).toLong() and 0xFFFFFFFFL) shl 32)
+        val blockSize = info?.blockSize ?: return null
+        val index = number - 1L
+        val group = index / inodesPerGroup.toLong()
+        val inGroup = index % inodesPerGroup.toLong()
+        val inodeTable = groupInodeTableCache.getOrPut(group) {
+            val descriptorOffset = (firstDataBlock + 1L) * blockSize + group * descriptorSize
+            val descriptor = source.readExactly(descriptorOffset, maxOf(descriptorSize, 64)) ?: return null
+            if (descriptor.size < 32) return null
+            var table = le32(descriptor, 8).toLong() and 0xFFFFFFFFL
+            if (is64Bit && descriptor.size >= 44) {
+                table = table or ((le32(descriptor, 40).toLong() and 0xFFFFFFFFL) shl 32)
+            }
+            if (table == 0L) return null
+            table
         }
-        if (inodeTable == 0L) return null
-        val inodeOffset = inodeTable * (info?.blockSize ?: return null) +
-            inGroup.toLong() * inodeSize
+        val inodeOffset = inodeTable * blockSize + inGroup * inodeSize
         val bytes = source.readExactly(inodeOffset, maxOf(inodeSize, INODE_FIXED_SIZE)) ?: return null
         if (bytes.size < INODE_FIXED_SIZE) return null
         val mode = le16(bytes, 0)

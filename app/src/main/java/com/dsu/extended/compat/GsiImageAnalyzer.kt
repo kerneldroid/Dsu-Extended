@@ -1,7 +1,6 @@
 package com.dsu.extended.compat
 
 import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CancellationException
@@ -175,7 +174,7 @@ class GsiImageAnalyzer {
         }
         logical.use {
             if (logical.unsparseSize > MAX_DECODED_BYTES) {
-                throw IOException("解码后的镜像超出安全上限")
+                throw IOException("Decoded image exceeds safety limit")
             }
             val first = ByteArray(GsiImageInput.HEADER_BYTES)
             var firstLength = 0
@@ -185,7 +184,7 @@ class GsiImageAnalyzer {
                 val read = logical.read(first, firstLength, first.size - firstLength)
                 if (read < 0) break
                 if (read == 0) {
-                    if (++stalledReads > MAX_STALLED_READS) throw IOException("镜像数据流已停滞")
+                    if (++stalledReads > MAX_STALLED_READS) throw IOException("Image stream stalled")
                     continue
                 }
                 stalledReads = 0
@@ -220,13 +219,13 @@ class GsiImageAnalyzer {
                     break
                 }
                 if (read == 0) {
-                    if (++stalledReads > MAX_STALLED_READS) throw IOException("镜像数据流已停滞")
+                    if (++stalledReads > MAX_STALLED_READS) throw IOException("Image stream stalled")
                     continue
                 }
                 stalledReads = 0
                 totalRead += read
                 if (totalRead > MAX_DECODED_BYTES) {
-                    throw IOException("解码后的镜像超出安全上限")
+                    throw IOException("Decoded image exceeds safety limit")
                 }
                 scanner.accept(buffer, 0, read)
                 if (totalBytes > 0L && totalRead - lastReported >= progressStep) {
@@ -238,7 +237,10 @@ class GsiImageAnalyzer {
                 // learn from the remaining gigabytes.
                 if (scanner.hasDecisionProps()) break
             }
-            if (reachedEof && totalBytes > 0L) onProgress(1f)
+            if (reachedEof) {
+                scanner.flush()
+                if (totalBytes > 0L) onProgress(1f)
+            }
             val knownSize = logical.unsparseSize.takeIf { it > 0L }
             val rawSize = knownSize
                 ?: expectedRawSize.takeIf { it > 0L }
@@ -312,7 +314,7 @@ class GsiImageAnalyzer {
         (processed.toDouble() / total.toDouble()).coerceIn(0.0, 1.0).toFloat()
 
     private fun checkCancelled(isCancelled: () -> Boolean) {
-        if (isCancelled()) throw CancellationException("GSI 分析已取消")
+        if (isCancelled()) throw CancellationException("GSI analysis cancelled")
     }
 
     private fun isSparseHeader(header: ByteArray): Boolean =
@@ -401,8 +403,14 @@ class GsiImageAnalyzer {
         return String(bytes, offset, length, Charsets.US_ASCII)
     }
 
-    private class PropLineScanner {
-        private val fragment = ByteArrayOutputStream(MAX_LINE_BYTES)
+    /**
+     * Zero-allocation-hot-path scanner for `ro.*=` build.prop lines inside raw
+     * byte streams. Avoids UTF-8 decoding unless the line actually contains the
+     * ASCII `"ro."` prefix and `'='` byte.
+     */
+    internal class PropLineScanner {
+        private val buffer = ByteArray(MAX_LINE_BYTES)
+        private var bufferLen = 0
         private val result = LinkedHashMap<String, String>()
 
         val props: Map<String, String> get() = result
@@ -416,35 +424,64 @@ class GsiImageAnalyzer {
         }
 
         fun accept(bytes: ByteArray, offset: Int, length: Int) {
-            var index = offset
+            var cursor = offset
             val end = offset + length
-            while (index < end) {
-                val byte = bytes[index++].toInt() and 0xFF
-                if (byte == 0x0A) {
-                    processFragment(fragment.toByteArray(), complete = true)
-                    fragment.reset()
-                    continue
+            while (cursor < end) {
+                var nl = cursor
+                while (nl < end && bytes[nl] != NEWLINE_BYTE) {
+                    nl++
                 }
-                if (fragment.size() >= MAX_LINE_BYTES) {
-                    val data = fragment.toByteArray()
-                    processFragment(data, complete = false)
-                    fragment.reset()
-                    val keep = minOf(data.size, RETAIN_BYTES)
-                    fragment.write(data, data.size - keep, keep)
+                val chunkLen = nl - cursor
+                if (chunkLen > 0) {
+                    appendChunk(bytes, cursor, chunkLen)
                 }
-                fragment.write(byte)
+                if (nl < end) {
+                    processLine(buffer, bufferLen, complete = true)
+                    bufferLen = 0
+                    cursor = nl + 1
+                } else {
+                    cursor = end
+                }
             }
         }
 
-        private fun processFragment(bytes: ByteArray, complete: Boolean) {
-            if (bytes.isEmpty()) return
-            val text = String(bytes, Charsets.UTF_8)
-            for (key in WANTED_PROPS) {
+        fun flush() {
+            if (bufferLen > 0) {
+                processLine(buffer, bufferLen, complete = true)
+                bufferLen = 0
+            }
+        }
+
+        private fun appendChunk(src: ByteArray, srcOffset: Int, len: Int) {
+            var pos = srcOffset
+            var remaining = len
+            while (remaining > 0) {
+                val space = MAX_LINE_BYTES - bufferLen
+                if (space == 0) {
+                    processLine(buffer, bufferLen, complete = false)
+                    val keep = minOf(bufferLen, RETAIN_BYTES)
+                    System.arraycopy(buffer, bufferLen - keep, buffer, 0, keep)
+                    bufferLen = keep
+                    continue
+                }
+                val copy = minOf(space, remaining)
+                System.arraycopy(src, pos, buffer, bufferLen, copy)
+                bufferLen += copy
+                pos += copy
+                remaining -= copy
+            }
+        }
+
+        private fun processLine(bytes: ByteArray, len: Int, complete: Boolean) {
+            if (len < MIN_PROP_LINE_BYTES || !mayContainWantedProp(bytes, len)) return
+            val text = String(bytes, 0, len, Charsets.UTF_8)
+            for ((key, prefix) in WANTED_PROP_PREFIXES) {
+                if (result.containsKey(key)) continue
                 var searchFrom = 0
                 while (searchFrom < text.length) {
-                    val keyIndex = text.indexOf("$key=", searchFrom)
+                    val keyIndex = text.indexOf(prefix, searchFrom)
                     if (keyIndex < 0) break
-                    val valueStart = keyIndex + key.length + 1
+                    val valueStart = keyIndex + prefix.length
                     val newline = text.indexOf('\n', valueStart)
                     if (newline < 0 && !complete) {
                         searchFrom = keyIndex + 1
@@ -454,10 +491,36 @@ class GsiImageAnalyzer {
                     val value = text.substring(valueStart, valueEnd).trim()
                     if (value.isNotEmpty() && isValid(key, value)) {
                         result.putIfAbsent(key, value)
+                        break
                     }
                     searchFrom = valueEnd + 1
                 }
             }
+        }
+
+        /**
+         * Fast byte-level prefilter: every wanted key starts with ASCII "ro."
+         * and is followed later by '='. Rejects >99.9% of binary image chunks
+         * without allocating a String.
+         */
+        private fun mayContainWantedProp(bytes: ByteArray, len: Int): Boolean {
+            var hasPrefix = false
+            var i = 0
+            val limit = len - 3
+            while (i <= limit) {
+                if (bytes[i] == BYTE_R && bytes[i + 1] == BYTE_O && bytes[i + 2] == BYTE_DOT) {
+                    hasPrefix = true
+                    i += 3
+                    break
+                }
+                i++
+            }
+            if (!hasPrefix) return false
+            while (i < len) {
+                if (bytes[i] == BYTE_EQ) return true
+                i++
+            }
+            return false
         }
 
         private fun isValid(key: String, value: String): Boolean {
@@ -488,6 +551,12 @@ class GsiImageAnalyzer {
         companion object {
             private const val MAX_LINE_BYTES = 16 * 1024
             private const val RETAIN_BYTES = 4 * 1024
+            private const val MIN_PROP_LINE_BYTES = 12
+            private const val NEWLINE_BYTE: Byte = 0x0A
+            private const val BYTE_R: Byte = 'r'.code.toByte()
+            private const val BYTE_O: Byte = 'o'.code.toByte()
+            private const val BYTE_DOT: Byte = '.'.code.toByte()
+            private const val BYTE_EQ: Byte = '='.code.toByte()
             private val RELEASE_PATTERN = Regex("""[A-Za-z0-9]+(\.[A-Za-z0-9]+)*""")
             private val VERSION_PATTERN = Regex("""[0-9]+(\.[0-9]+)*""")
             private val PATCH_PATTERN = Regex("""[0-9]{4}-[0-9]{2}-[0-9]{2}""")
@@ -503,7 +572,7 @@ class GsiImageAnalyzer {
                 "mips64",
                 "riscv64",
             )
-            private val WANTED_PROPS = setOf(
+            private val WANTED_PROP_PREFIXES = listOf(
                 "ro.build.version.sdk",
                 "ro.system.build.version.sdk",
                 "ro.build.version.release",
@@ -521,7 +590,7 @@ class GsiImageAnalyzer {
                 "ro.product.device",
                 "ro.product.name",
                 "ro.build.version.security_patch",
-            )
+            ).map { it to "$it=" }
         }
     }
 
