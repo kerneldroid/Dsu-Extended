@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Host system base partition layer -->
+    <path
+        android:fillColor="#5A8DEE"
+        android:pathData="M39,59.5h30a5,5 0,0 1,5 5v2a5,5 0,0 1,-5 5h-30a5,5 0,0 1,-5 -5v-2a5,5 0,0 1,5 -5z" />
+    <!-- Dynamic system elevated partition layer -->
+    <path
+        android:fillColor="#D6E4FF"
+        android:pathData="M35.5,36.5h37a6.5,6.5 0,0 1,6.5 6.5v5a6.5,6.5 0,0 1,-6.5 6.5h-37a6.5,6.5 0,0 1,-6.5 -6.5v-5a6.5,6.5 0,0 1,6.5 -6.5z" />
+    <!-- Dynamic load chevron -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M48,43L54,49L60,43"
+        android:strokeColor="#10192B"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.2" />
+</vector>

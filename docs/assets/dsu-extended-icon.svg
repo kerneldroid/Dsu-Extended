@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" role="img" aria-label="Dsu Extended">
+  <rect width="72" height="72" rx="16" fill="#10192B"/>
+  <g transform="translate(-18 -18)">
+    <rect x="34" y="59.5" width="40" height="12" rx="5" fill="#5A8DEE"/>
+    <rect x="29" y="36.5" width="50" height="18" rx="6.5" fill="#D6E4FF"/>
+    <path d="M48 43 L54 49 L60 43" fill="none" stroke="#10192B" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
