@@ -1,0 +1,203 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. v1.3.2); defaults to current tag when triggered on a tag"
+        required: false
+        default: ""
+      publish:
+        description: "Create/update a GitHub Release with the signed APK and verification files"
+        type: boolean
+        default: false
+      draft:
+        description: "Keep the GitHub Release as a draft for review"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build signed release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK components
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" || ! -x "$ANDROID_HOME/build-tools/37.0.0/apksigner" ]]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --channel=3 \
+              "platforms;android-37.0" \
+              "build-tools;37.0.0"
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Update bundled Google Sans fonts
+        run: ./scripts/update-fonts.sh
+
+      - name: Run JVM unit tests
+        env:
+          JAVA_TOOL_OPTIONS: "--enable-native-access=ALL-UNNAMED"
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          JAVA_TOOL_OPTIONS: "--enable-native-access=ALL-UNNAMED"
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Missing KEYSTORE_BASE64 secret}"
+          : "${SIGNING_STORE_PASSWORD:?Missing SIGNING_STORE_PASSWORD secret}"
+          : "${SIGNING_KEY_ALIAS:?Missing SIGNING_KEY_ALIAS secret}"
+
+          mkdir -p .sign
+          trap 'rm -rf .sign' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > .sign/release.jks
+          unset KEYSTORE_BASE64
+          export SIGNING_KEYSTORE_FILE=".sign/release.jks"
+          ./gradlew --no-daemon :app:assembleRelease --stacktrace
+
+      - name: Verify release signature
+        run: |
+          set -euo pipefail
+          certs=$("$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs \
+            app/build/outputs/apk/release/app-release.apk)
+          expected="f20611c8371f47af456a81d3682e31955655fec43178bb5d5d6d40778e85878b"
+          fingerprint=$(awk -F': ' '/certificate SHA-256 digest: / {print $NF}' <<< "$certs" | sort -u)
+          if [[ "$fingerprint" != "$expected" ]]; then
+            echo "::error::APK signer does not match the Dsu Extended release certificate."
+            exit 1
+          fi
+
+      - name: Stage signed APK
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/app-release.apk
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: dsu-extended-signed-apk
+          path: dist/app-release.apk
+          if-no-files-found: error
+          overwrite: true
+
+  attest:
+    name: Generate provenance & checksums
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download signed APK
+        uses: actions/download-artifact@v8
+        with:
+          name: dsu-extended-signed-apk
+          path: dist
+
+      - name: Attest APK build provenance
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/app-release.apk
+
+      - name: Stage provenance bundle and SHA256SUMS
+        working-directory: dist
+        env:
+          BUNDLE_PATH: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp -- "$BUNDLE_PATH" dsu-extended-provenance.sigstore.json
+          sha256sum -- app-release.apk > SHA256SUMS
+
+      - name: Upload release bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: dsu-extended-release
+          path: |
+            dist/app-release.apk
+            dist/dsu-extended-provenance.sigstore.json
+            dist/SHA256SUMS
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish GitHub release
+    needs: attest
+    if: >-
+      (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: dsu-extended-release
+          path: dist
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          KEEP_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if [[ -z "$tag" || "$tag" != v* ]]; then
+            echo "::error::Release tag must start with 'v' (got '$tag')."
+            exit 1
+          fi
+          assets=(dist/app-release.apk dist/dsu-extended-provenance.sigstore.json dist/SHA256SUMS)
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+
+          if is_draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$is_draft" != true ]]; then
+              echo "::error::Release $tag is already published. Use a new tag for new assets."
+              exit 1
+            fi
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --draft --generate-notes \
+              --title "Dsu Extended ${tag}"
+          fi
+          gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          if [[ "$KEEP_DRAFT" != "true" ]]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          fi

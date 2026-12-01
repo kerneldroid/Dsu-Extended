@@ -2,7 +2,7 @@
 
 Dsu Extended is an Android app for installing, inspecting, and managing Generic System Images (GSIs) through Android's Dynamic System Updates (DSU) framework. It supports Root, Shizuku, Dhizuku, and ADB script modes.
 
-[Download APK](https://github.com/kerneldroid/Dsu-Extended/releases/latest) · [User Wiki](https://github.com/kerneldroid/Dsu-Extended/wiki) · [Contributors](HELPED.md)
+[Download APK](https://github.com/kerneldroid/Dsu-Extended/releases/latest) · [User Wiki](https://github.com/kerneldroid/Dsu-Extended/wiki) · [Verify a release](docs/releases.md) · [Contributors](HELPED.md)
 
 ## Get started
 
